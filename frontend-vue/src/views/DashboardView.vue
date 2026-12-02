@@ -68,6 +68,7 @@ interface PendingOverride {
   expiresAt: number;
 }
 
+const POLL_INTERVAL_MS = 20000;
 const PROPAGATION_GRACE_MS = 25000;
 const pendingOverrides = new Map<TrackedStatusKey, PendingOverride>();
 
@@ -167,6 +168,40 @@ const ambientReading = computed(() => {
   return `${formatTempValue(status.value.currentTemp, props.unit)}°${props.unit}`;
 });
 
+function isWindowActive(): boolean {
+  if (typeof document === 'undefined') return true;
+  return document.visibilityState === 'visible' && document.hasFocus();
+}
+
+function stopBackgroundPolling() {
+  if (pollTimer !== undefined) {
+    clearInterval(pollTimer);
+    pollTimer = undefined;
+  }
+}
+
+function startBackgroundPolling() {
+  stopBackgroundPolling();
+  if (!isWindowActive()) return;
+
+  pollTimer = window.setInterval(() => {
+    if (isWindowActive() && !isSyncing.value && !queuedPayload) {
+      void fetchStatus(true);
+    }
+  }, POLL_INTERVAL_MS);
+}
+
+function handleVisibilityOrFocusChange() {
+  if (isWindowActive()) {
+    startBackgroundPolling();
+    if (!isInitialLoading.value && !isSyncing.value && !queuedPayload) {
+      void fetchStatus(true);
+    }
+  } else {
+    stopBackgroundPolling();
+  }
+}
+
 function isModeItemActive(item: ModeMenuItem): boolean {
   if (!status.value || !status.value.power) return false;
   if (item.isEco) return status.value.eco;
@@ -250,8 +285,8 @@ function mergeWithPendingOverrides(incoming: AcStatus): AcStatus {
 function scheduleVerificationSync() {
   if (verifyTimer) clearTimeout(verifyTimer);
   verifyTimer = window.setTimeout(() => {
-    if (!isSyncing.value && !queuedPayload) {
-      fetchStatus(true);
+    if (isWindowActive() && !isSyncing.value && !queuedPayload) {
+      void fetchStatus(true);
     }
   }, 12000);
 }
@@ -353,17 +388,21 @@ function handleError(err: unknown) {
 
 onMounted(async () => {
   window.addEventListener('keydown', handleKeydown);
+  window.addEventListener('focus', handleVisibilityOrFocusChange);
+  window.addEventListener('blur', handleVisibilityOrFocusChange);
+  document.addEventListener('visibilitychange', handleVisibilityOrFocusChange);
+
   await fetchStatus(false);
-  pollTimer = window.setInterval(() => {
-    if (!isSyncing.value && !queuedPayload) {
-      fetchStatus(true);
-    }
-  }, 15000);
+  startBackgroundPolling();
 });
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown);
-  if (pollTimer) clearInterval(pollTimer);
+  window.removeEventListener('focus', handleVisibilityOrFocusChange);
+  window.removeEventListener('blur', handleVisibilityOrFocusChange);
+  document.removeEventListener('visibilitychange', handleVisibilityOrFocusChange);
+
+  stopBackgroundPolling();
   if (verifyTimer) clearTimeout(verifyTimer);
 });
 </script>
@@ -371,7 +410,6 @@ onUnmounted(() => {
 <template>
   <main class="dashboard-shell" :style="pageGradientStyle">
     <div class="desktop-workspace">
-      <!-- Cabeçalho Superior -->
       <header class="top-header">
         <div class="header-cluster left">
           <button
@@ -438,7 +476,6 @@ onUnmounted(() => {
         </div>
       </header>
 
-      <!-- Notificação discreta do Find Update -->
       <div v-if="updateNotice" class="update-toast" role="status">
         <div class="update-info">
           <CheckCircle2 :size="16" class="accent-green" />
@@ -462,7 +499,6 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <!-- Alerta de erro -->
       <div v-if="errorBanner" class="error-box" role="alert">
         <AlertCircle :size="18" class="error-icon" />
         <div class="error-content">
@@ -471,14 +507,12 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- Carregamento inicial -->
       <div v-if="isInitialLoading" class="loading-box">
         <Loader2 :size="28" class="spin accent-blue" />
         <p>Conectando ao aparelho...</p>
       </div>
 
       <template v-else-if="status">
-        <!-- Área Principal: Modos à esquerda | Temperatura + Seletor °C/°F à direita -->
         <section class="hero-split">
           <nav class="modes-column" aria-label="Modos de operação">
             <button
@@ -507,7 +541,6 @@ onUnmounted(() => {
           </div>
         </section>
 
-        <!-- Bloco Inferior Agrupado: Botão de Energia Centralizado + Sessão Inferior -->
         <div class="bottom-stack">
           <button
               type="button"
@@ -522,7 +555,6 @@ onUnmounted(() => {
           <section class="bottom-dock">
             <template v-if="hasSecondaryActions">
               <div class="dock-actions-row">
-                <!-- Oscilar (Swing) -->
                 <button
                     v-if="status.capabilities.swing"
                     type="button"
@@ -536,7 +568,6 @@ onUnmounted(() => {
                   <span class="action-label">Oscilar</span>
                 </button>
 
-                <!-- Modo Dormir -->
                 <button
                     v-if="status.capabilities.sleep"
                     type="button"
@@ -554,7 +585,6 @@ onUnmounted(() => {
               <div class="dock-divider" />
             </template>
 
-            <!-- Intensidade da Ventilação -->
             <div class="dock-fan-group" :class="{ dimmed: !status.power }">
               <div class="fan-group-header">
                 <Wind :size="15" class="fan-header-icon" />
@@ -589,7 +619,6 @@ onUnmounted(() => {
       </template>
     </div>
 
-    <!-- Modal de Confirmação de Logout -->
     <div
         v-if="showLogoutConfirm"
         class="modal-backdrop"
@@ -656,7 +685,6 @@ onUnmounted(() => {
   gap: 16px;
 }
 
-/* Cabeçalho */
 .top-header {
   display: flex;
   align-items: center;
@@ -763,7 +791,6 @@ onUnmounted(() => {
   text-overflow: ellipsis;
 }
 
-/* Indicador discreto do sensor ambiente */
 .sensor-meta-row {
   display: inline-flex;
   align-items: center;
@@ -793,7 +820,6 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
-/* Toast discreto do Find Update */
 .update-toast {
   display: flex;
   align-items: center;
@@ -836,7 +862,6 @@ onUnmounted(() => {
   color: var(--text);
 }
 
-/* Área Central em 2 Colunas Desktop */
 .hero-split {
   display: grid;
   grid-template-columns: 210px 1fr;
@@ -897,7 +922,6 @@ onUnmounted(() => {
   justify-content: center;
 }
 
-/* Bloco Inferior Agrupado */
 .bottom-stack {
   width: 100%;
   display: flex;
@@ -906,7 +930,6 @@ onUnmounted(() => {
   gap: 16px;
 }
 
-/* Botão Principal de Energia Compacto e Centralizado */
 .power-banner-btn {
   min-width: 220px;
   height: 48px;
@@ -954,7 +977,6 @@ onUnmounted(() => {
   cursor: not-allowed;
 }
 
-/* Sessão Inferior Unificada */
 .bottom-dock {
   width: 100%;
   background: rgba(22, 22, 22, 0.92);
@@ -1029,7 +1051,6 @@ onUnmounted(() => {
   background: rgba(255, 255, 255, 0.07);
 }
 
-/* Intensidade da Ventilação integrada na sessão inferior */
 .dock-fan-group {
   display: flex;
   flex-direction: column;
@@ -1131,7 +1152,6 @@ onUnmounted(() => {
   background: var(--muted);
 }
 
-/* Modal de Confirmação de Logout */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -1227,7 +1247,6 @@ onUnmounted(() => {
   border-color: #DC2626;
 }
 
-/* Estados auxiliares */
 .loading-box {
   background: var(--surface);
   border: 1px solid var(--border);
