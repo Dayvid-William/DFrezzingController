@@ -1,4 +1,28 @@
-export type Brand = 'hisense' | 'midea'; //criar enum e importa
+export type Brand = 'hisense' | 'midea';
+
+export interface BrandOption {
+    id: Brand;
+    label: string;
+    platform: string;
+    hint: string;
+    supportsManualIp?: boolean;
+}
+
+export const AVAILABLE_BRANDS: BrandOption[] = [
+    {
+        id: 'hisense',
+        label: 'Hisense',
+        platform: 'ConnectLife',
+        hint: 'Use as credenciais da sua conta ConnectLife.',
+    },
+    {
+        id: 'midea',
+        label: 'Midea / SmartHome',
+        platform: 'MSmart / LAN',
+        hint: 'Use as credenciais da conta SmartHome (mesma rede Wi-Fi do aparelho).',
+        supportsManualIp: true,
+    },
+];
 
 export interface LoginPayload {
     brand: Brand;
