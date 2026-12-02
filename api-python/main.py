@@ -1,18 +1,23 @@
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from typing import TypeVar
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from adapters import BaseAcAdapter, HisenseAdapter, MideaAdapter
-from config import SessionManager, get_logger, settings, setup_logging
+from config import get_logger, settings, setup_logging
 from enums import Brand
 from schemas import AcCommand, AcStatus, BaseSession, LoginRequest
+from session_store import KeyringSessionManager
 
 setup_logging()
 logger = get_logger("main")
 
-session_manager = SessionManager()
+T = TypeVar("T")
+
+session_manager = KeyringSessionManager()
 
 ADAPTER_FACTORIES: dict[Brand, Callable[[], BaseAcAdapter[BaseSession]]] = {
     Brand.HISENSE: HisenseAdapter,  # type: ignore[dict-item]
@@ -24,36 +29,40 @@ def _create_adapter(brand: Brand) -> BaseAcAdapter[BaseSession]:
     return ADAPTER_FACTORIES[brand]()
 
 
-async def _bootstrap_adapter() -> BaseAcAdapter[BaseSession] | None:
+async def _bootstrap_adapter() -> tuple[BaseAcAdapter[BaseSession], Brand] | tuple[None, None]:
     saved = session_manager.load()
     if saved:
-        logger.info("Restaurando sessão salva (brand=%s)", saved.brand.value)
+        logger.info("Restaurando sessão do cofre do Windows (brand=%s)", saved.brand.value)
         adapter = _create_adapter(saved.brand)
         await adapter.restore(saved)
-        return adapter
+        return adapter, saved.brand
 
     if settings.cl_user and settings.cl_pass:
         logger.info("Login automático via variáveis de ambiente (Hisense)")
         adapter = _create_adapter(Brand.HISENSE)
         session = await adapter.login(settings.cl_user, settings.cl_pass)
         session_manager.save(session)
-        return adapter
+        return adapter, Brand.HISENSE
 
     logger.info("Nenhuma sessão encontrada — aguardando login via POST /auth/login")
-    return None
+    return None, None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.adapter = None
+    app.state.brand = None
     try:
-        app.state.adapter = await _bootstrap_adapter()
+        adapter, brand = await _bootstrap_adapter()
+        app.state.adapter = adapter
+        app.state.brand = brand
     except HTTPException as exc:
         logger.warning("Bootstrap falhou (%s): %s — API iniciada sem sessão", exc.status_code, exc.detail)
-        app.state.adapter = None
     except Exception as exc:
         logger.error("Erro inesperado durante bootstrap (%s): %s", type(exc).__name__, exc)
-        app.state.adapter = None
     yield
+    app.state.adapter = None
+    app.state.brand = None
 
 
 app = FastAPI(title=settings.app_title, lifespan=lifespan)
@@ -61,21 +70,32 @@ app = FastAPI(title=settings.app_title, lifespan=lifespan)
 
 @app.middleware("http")
 async def catch_unhandled_errors(request: Request, call_next):
-    """Intercepta exceções não tratadas antes do ServerErrorMiddleware/uvicorn, evitando stacktraces no console."""
+    """Intercepta exceções não tratadas antes do ServerErrorMiddleware/uvicorn, classificando o status HTTP."""
     try:
         return await call_next(request)
     except Exception as exc:
-        logger.error(
-            "%s %s — %s: %s",
-            request.method,
-            request.url.path,
-            type(exc).__name__,
-            exc,
+        error_text = str(exc) or type(exc).__name__
+        lower = error_text.lower()
+
+        is_auth_error = any(
+            token in lower
+            for token in ("401", "3101", "3102", "unauthorized", "password", "credential", "login", "auth")
         )
-        return JSONResponse(
-            status_code=500,
-            content={"detail": "Erro interno do servidor."},
+        is_network_error = any(
+            token in lower
+            for token in ("packet", "discover", "socket", "6444", "timed out", "timeout", "unreachable")
         )
+
+        if is_auth_error:
+            logger.warning("%s %s — Falha de autenticação: %s", request.method, request.url.path, error_text)
+            return JSONResponse(status_code=401, content={"detail": error_text})
+
+        if is_network_error:
+            logger.warning("%s %s — Aparelho inacessível na rede: %s", request.method, request.url.path, error_text)
+            return JSONResponse(status_code=502, content={"detail": error_text})
+
+        logger.error("%s %s — %s: %s", request.method, request.url.path, type(exc).__name__, error_text)
+        return JSONResponse(status_code=500, content={"detail": "Erro interno do servidor."})
 
 
 app.add_middleware(
@@ -83,7 +103,7 @@ app.add_middleware(
     allow_origins=settings.cors_origins,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
-    allow_credentials=[True],
+    allow_credentials=True,
 )
 
 
@@ -96,12 +116,34 @@ def _require_adapter() -> BaseAcAdapter[BaseSession]:
     return app.state.adapter
 
 
+async def _run_with_reconnect(operation: Callable[[BaseAcAdapter[BaseSession]], Awaitable[T]]) -> T:
+    """Executa operações no adapter em memória e renova a sessão via cofre do Windows se o token expirar."""
+    adapter = _require_adapter()
+    try:
+        return await operation(adapter)
+    except Exception as exc:
+        lower = str(exc).lower()
+        is_expired = any(token in lower for token in ("401", "token", "expired", "unauthorized", "login"))
+        if app.state.brand == Brand.HISENSE and is_expired:
+            saved = session_manager.load()
+            if saved:
+                logger.info("Sessão Hisense expirada — renovando via cofre do Windows")
+                refreshed_adapter = _create_adapter(saved.brand)
+                await refreshed_adapter.restore(saved)
+                app.state.adapter = refreshed_adapter
+                return await operation(refreshed_adapter)
+        raise
+
+
 @app.get("/health")
 async def health():
+    has_session = app.state.adapter is not None
+    brand_value = app.state.brand.value if app.state.brand else None
     return {
         "status": "ok",
         "mode": "local",
-        "hasSession": app.state.adapter is not None,
+        "hasSession": has_session,
+        "brand": brand_value,
     }
 
 
@@ -112,11 +154,13 @@ async def auth_login(payload: LoginRequest):
     session = await adapter.login(payload.email, payload.password)
     session_manager.save(session)
     app.state.adapter = adapter
+    app.state.brand = payload.brand
     logger.info("Login realizado com sucesso (device=%s)", session.device_name)
     return {
         "ok": True,
         "brand": payload.brand,
         "deviceName": session.device_name,
+        "online": True,
     }
 
 
@@ -124,18 +168,17 @@ async def auth_login(payload: LoginRequest):
 async def auth_logout():
     session_manager.clear()
     app.state.adapter = None
+    app.state.brand = None
     logger.info("Logout realizado")
     return {"ok": True}
 
 
 @app.get("/ac/status", response_model=AcStatus)
 async def get_ac_status():
-    adapter = _require_adapter()
-    return await adapter.get_status()
+    return await _run_with_reconnect(lambda adapter: adapter.get_status())
 
 
 @app.post("/ac/command", response_model=AcStatus)
 async def send_ac_command(payload: AcCommand):
     logger.info("Comando recebido: %s", payload.model_dump(exclude_none=True))
-    adapter = _require_adapter()
-    return await adapter.send_command(payload)
+    return await _run_with_reconnect(lambda adapter: adapter.send_command(payload))
