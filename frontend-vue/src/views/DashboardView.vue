@@ -58,6 +58,8 @@ const showLogoutConfirm = ref(false);
 
 let pollTimer: number | undefined;
 let verifyTimer: number | undefined;
+let tempDebounceTimer: number | undefined;
+let pendingTempValue: number | null = null;
 let commandSeq = 0;
 let queuedPayload: AcCommandPayload | null = null;
 
@@ -68,6 +70,7 @@ interface PendingOverride {
   expiresAt: number;
 }
 
+const TEMP_DEBOUNCE_MS = 300;
 const POLL_INTERVAL_MS = 20000;
 const PROPAGATION_GRACE_MS = 25000;
 const pendingOverrides = new Map<TrackedStatusKey, PendingOverride>();
@@ -185,7 +188,7 @@ function startBackgroundPolling() {
   if (!isWindowActive()) return;
 
   pollTimer = window.setInterval(() => {
-    if (isWindowActive() && !isSyncing.value && !queuedPayload) {
+    if (isWindowActive() && !isSyncing.value && !queuedPayload && pendingTempValue === null) {
       void fetchStatus(true);
     }
   }, POLL_INTERVAL_MS);
@@ -194,7 +197,7 @@ function startBackgroundPolling() {
 function handleVisibilityOrFocusChange() {
   if (isWindowActive()) {
     startBackgroundPolling();
-    if (!isInitialLoading.value && !isSyncing.value && !queuedPayload) {
+    if (!isInitialLoading.value && !isSyncing.value && !queuedPayload && pendingTempValue === null) {
       void fetchStatus(true);
     }
   } else {
@@ -246,11 +249,14 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 function payloadToStatusPatch(payload: AcCommandPayload): Partial<AcStatus> {
+  const nextTemp = payload.targetTemp ?? payload.target_temp;
+  const nextFan = payload.fanSpeed ?? payload.fan_speed;
+
   return {
     ...(payload.power !== undefined ? { power: payload.power } : {}),
     ...(payload.mode !== undefined ? { mode: payload.mode } : {}),
-    ...(payload.target_temp !== undefined ? { targetTemp: payload.target_temp } : {}),
-    ...(payload.fan_speed !== undefined ? { fanSpeed: payload.fan_speed } : {}),
+    ...(nextTemp !== undefined ? { targetTemp: nextTemp } : {}),
+    ...(nextFan !== undefined ? { fanSpeed: nextFan } : {}),
     ...(payload.swing !== undefined ? { swing: payload.swing } : {}),
     ...(payload.eco !== undefined ? { eco: payload.eco } : {}),
     ...(payload.sleep !== undefined ? { sleep: payload.sleep } : {}),
@@ -285,15 +291,61 @@ function mergeWithPendingOverrides(incoming: AcStatus): AcStatus {
 function scheduleVerificationSync() {
   if (verifyTimer) clearTimeout(verifyTimer);
   verifyTimer = window.setTimeout(() => {
-    if (isWindowActive() && !isSyncing.value && !queuedPayload) {
+    if (isWindowActive() && !isSyncing.value && !queuedPayload && pendingTempValue === null) {
       void fetchStatus(true);
     }
   }, 12000);
 }
 
+function clearPendingTempDebounce() {
+  if (tempDebounceTimer !== undefined) {
+    clearTimeout(tempDebounceTimer);
+    tempDebounceTimer = undefined;
+  }
+  pendingTempValue = null;
+}
+
+function flushDebouncedTemperature() {
+  if (tempDebounceTimer !== undefined) {
+    clearTimeout(tempDebounceTimer);
+    tempDebounceTimer = undefined;
+  }
+  if (pendingTempValue === null) return;
+
+  const tempToSend = pendingTempValue;
+  pendingTempValue = null;
+  enqueueCommand({ targetTemp: tempToSend });
+}
+
+function handleTemperatureChange(temp: number) {
+  if (!status.value) return;
+
+  commandSeq += 1;
+  if (verifyTimer) clearTimeout(verifyTimer);
+
+  pendingTempValue = temp;
+  const patch: Partial<AcStatus> = { targetTemp: temp };
+
+  status.value = {
+    ...status.value,
+    ...patch,
+  };
+  registerPendingOverrides(patch);
+  errorBanner.value = null;
+
+  if (tempDebounceTimer !== undefined) {
+    clearTimeout(tempDebounceTimer);
+  }
+
+  tempDebounceTimer = window.setTimeout(() => {
+    flushDebouncedTemperature();
+  }, TEMP_DEBOUNCE_MS);
+}
+
 async function fetchStatus(silent = false) {
   const seqAtStart = commandSeq;
   if (!silent) {
+    clearPendingTempDebounce();
     pendingOverrides.clear();
     isSyncing.value = true;
   }
@@ -311,13 +363,13 @@ async function fetchStatus(silent = false) {
     }
   } finally {
     isInitialLoading.value = false;
-    if (!silent && !queuedPayload) {
+    if (!silent && !queuedPayload && pendingTempValue === null) {
       isSyncing.value = false;
     }
   }
 }
 
-function dispatchCommand(payload: AcCommandPayload) {
+function enqueueCommand(payload: AcCommandPayload) {
   if (!status.value) return;
 
   commandSeq += 1;
@@ -340,6 +392,35 @@ function dispatchCommand(payload: AcCommandPayload) {
   if (!isSyncing.value) {
     void flushCommandQueue();
   }
+}
+
+function dispatchCommand(payload: AcCommandPayload) {
+  if (!status.value) return;
+
+  const hasTemp = payload.targetTemp !== undefined || payload.target_temp !== undefined;
+  const hasOtherKeys = Object.keys(payload).some(
+      (key) => key !== 'targetTemp' && key !== 'target_temp'
+  );
+
+  if (hasTemp && !hasOtherKeys) {
+    const tempVal = payload.targetTemp ?? payload.target_temp;
+    if (tempVal !== undefined) {
+      handleTemperatureChange(tempVal);
+    }
+    return;
+  }
+
+  if (pendingTempValue !== null) {
+    const combinedPayload: AcCommandPayload = {
+      targetTemp: pendingTempValue,
+      ...payload,
+    };
+    clearPendingTempDebounce();
+    enqueueCommand(combinedPayload);
+    return;
+  }
+
+  enqueueCommand(payload);
 }
 
 async function flushCommandQueue() {
@@ -403,6 +484,7 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', handleVisibilityOrFocusChange);
 
   stopBackgroundPolling();
+  clearPendingTempDebounce();
   if (verifyTimer) clearTimeout(verifyTimer);
 });
 </script>
@@ -535,7 +617,7 @@ onUnmounted(() => {
                 :fan-speed="status.fanSpeed"
                 :unit="unit"
                 :disabled="!status.power"
-                @change="(temp) => dispatchCommand({ target_temp: temp })"
+                @change="(temp) => dispatchCommand({ targetTemp: temp })"
                 @update:unit="(u) => emit('update:unit', u)"
             />
           </div>
@@ -599,7 +681,7 @@ onUnmounted(() => {
                     class="fan-option-btn"
                     :class="{ active: status.fanSpeed === fan.id && status.power }"
                     :disabled="!status.power"
-                    @click="dispatchCommand({ fan_speed: fan.id })"
+                    @click="dispatchCommand({ fanSpeed: fan.id })"
                 >
                   <Sparkles v-if="fan.level === 0" :size="15" />
                   <span v-else class="intensity-bars" aria-hidden="true">

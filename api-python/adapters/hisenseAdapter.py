@@ -62,8 +62,10 @@ class HisenseAdapter(BaseAcAdapter[HisenseSession]):
         field_aliases: dict[str, tuple[str, ...]] = {
             "power": ("power",),
             "mode": ("mode",),
-            "target_temp": ("target_temp", "targetTemp"),
-            "fan_speed": ("fan_speed", "fanSpeed"),
+            "targetTemp": ("targetTemp", "target_temp"),
+            "target_temp": ("targetTemp", "target_temp"),
+            "fanSpeed": ("fanSpeed", "fan_speed"),
+            "fan_speed": ("fanSpeed", "fan_speed"),
             "swing": ("swing",),
             "eco": ("eco",),
             "sleep": ("sleep",),

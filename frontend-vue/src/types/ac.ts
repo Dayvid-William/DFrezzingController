@@ -27,7 +27,9 @@ export interface AcStatus {
 export interface AcCommandPayload {
     power?: boolean;
     mode?: AcMode;
+    targetTemp?: number;
     target_temp?: number;
+    fanSpeed?: FanSpeed;
     fan_speed?: FanSpeed;
     swing?: boolean;
     eco?: boolean;
