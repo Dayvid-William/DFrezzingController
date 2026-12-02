@@ -19,7 +19,6 @@ onMounted(async () => {
       };
     }
   } catch {
-    // Backend offline: mantém na tela de login
   } finally {
     checkingSession.value = false;
   }

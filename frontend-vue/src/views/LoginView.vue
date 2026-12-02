@@ -9,7 +9,8 @@ import {
   Loader2,
 } from 'lucide-vue-next';
 import { authService, FriendlyAuthError } from '../api/authService';
-import type { AuthDeviceResponse, Brand } from '../types/auth';
+import BrandSelect from '../components/BrandSelect.vue';
+import { AVAILABLE_BRANDS, type AuthDeviceResponse, type Brand } from '../types/auth';
 
 const emit = defineEmits<{
   authenticated: [device: AuthDeviceResponse];
@@ -24,15 +25,16 @@ const showAdvanced = ref(false);
 const isLoading = ref(false);
 const errorState = ref<{ title: string; message: string } | null>(null);
 
-const brandHint = computed(() =>
-    brand.value === 'hisense'
-        ? 'Use as credenciais da sua conta ConnectLife.'
-        : 'Use as credenciais da conta SmartHome (mesma rede Wi-Fi do aparelho).'
+const selectedBrandConfig = computed(
+    () => AVAILABLE_BRANDS.find((item) => item.id === brand.value) ?? AVAILABLE_BRANDS[0]
 );
 
-function selectBrand(selected: Brand) {
+function handleBrandChange(selected: Brand) {
   brand.value = selected;
   errorState.value = null;
+  if (!selectedBrandConfig.value.supportsManualIp) {
+    showAdvanced.value = false;
+  }
 }
 
 async function handleSubmit() {
@@ -44,7 +46,9 @@ async function handleSubmit() {
       brand: brand.value,
       email: email.value.trim(),
       password: password.value,
-      ...(brand.value === 'midea' && ip.value.trim() ? { ip: ip.value.trim() } : {}),
+      ...(selectedBrandConfig.value.supportsManualIp && ip.value.trim()
+          ? { ip: ip.value.trim() }
+          : {}),
     });
     emit('authenticated', device);
   } catch (err) {
@@ -73,28 +77,13 @@ async function handleSubmit() {
         <p>Conecte seu ar-condicionado para iniciar</p>
       </header>
 
-      <div class="brand-switcher" role="tablist" aria-label="Fabricante">
-        <button
-            type="button"
-            role="tab"
-            :aria-selected="brand === 'hisense'"
-            :class="['brand-tab', { active: brand === 'hisense' }]"
-            @click="selectBrand('hisense')"
-        >
-          Hisense
-        </button>
-        <button
-            type="button"
-            role="tab"
-            :aria-selected="brand === 'midea'"
-            :class="['brand-tab', { active: brand === 'midea' }]"
-            @click="selectBrand('midea')"
-        >
-          Midea / SmartHome
-        </button>
-      </div>
+      <BrandSelect
+          :model-value="brand"
+          :options="AVAILABLE_BRANDS"
+          @update:model-value="handleBrandChange"
+      />
 
-      <p class="brand-hint">{{ brandHint }}</p>
+      <p class="brand-hint">{{ selectedBrandConfig.hint }}</p>
 
       <div class="form-group">
         <label for="email">E-mail</label>
@@ -131,7 +120,7 @@ async function handleSubmit() {
         </div>
       </div>
 
-      <div v-if="brand === 'midea'" class="advanced-section">
+      <div v-if="selectedBrandConfig.supportsManualIp" class="advanced-section">
         <button
             type="button"
             class="advanced-toggle"
@@ -223,42 +212,11 @@ async function handleSubmit() {
   color: var(--muted);
 }
 
-.brand-switcher {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  padding: 4px;
-  border-radius: 10px;
-}
-
-.brand-tab {
-  background: transparent;
-  border: none;
-  color: var(--muted);
-  font-size: 0.84rem;
-  font-weight: 600;
-  padding: 9px 10px;
-  border-radius: 7px;
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.brand-tab:hover:not(.active) {
-  color: var(--accent-2);
-}
-
-.brand-tab.active {
-  background: var(--surface);
-  color: var(--accent-1);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
-}
-
 .brand-hint {
   font-size: 0.78rem;
   color: var(--muted);
   line-height: 1.4;
+  margin-top: -6px;
 }
 
 .form-group {
