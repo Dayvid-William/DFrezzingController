@@ -6,7 +6,10 @@ import type {
     FanSpeed,
 } from '../types/ac.ts';
 
-const BASE_URL = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000';
+const BASE_URL = (import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000').replace(
+    '://localhost',
+    '://127.0.0.1'
+);
 
 const DEFAULT_MODES: AcMode[] = ['cool', 'heat', 'dry', 'fan', 'auto'];
 const DEFAULT_FANS: FanSpeed[] = ['auto', 'low', 'medium', 'high'];
@@ -105,9 +108,10 @@ async function acRequest(
 }
 
 export const acService = {
-    getStatus: () => acRequest('/ac/status', undefined, 10000),
+    getStatus: (force = false): Promise<AcStatus> =>
+        acRequest(force ? '/ac/status?force=true' : '/ac/status', undefined, 10000),
 
-    sendCommand: (command: AcCommandPayload) =>
+    sendCommand: (command: AcCommandPayload): Promise<AcStatus> =>
         acRequest(
             '/ac/command',
             {

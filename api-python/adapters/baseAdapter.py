@@ -1,11 +1,9 @@
 from abc import ABC, abstractmethod
-from typing import Generic, TypeVar
+
 from schemas import AcCommand, AcStatus, BaseSession
 
-SessionT = TypeVar("SessionT", bound=BaseSession)
 
-
-class BaseAcAdapter(ABC, Generic[SessionT]):
+class BaseAcAdapter[SessionT: BaseSession](ABC):
     @abstractmethod
     async def login(self, email: str, password: str) -> SessionT:
         """Autentica na nuvem da marca e retorna a sessão tipada para persistência."""
@@ -15,7 +13,7 @@ class BaseAcAdapter(ABC, Generic[SessionT]):
         """Restaura a sessão ativa a partir dos dados persistidos."""
 
     @abstractmethod
-    async def get_status(self) -> AcStatus:
+    async def get_status(self, force: bool = False) -> AcStatus:
         """Consulta e retorna o estado normalizado do aparelho."""
 
     @abstractmethod

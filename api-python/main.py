@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 
 from adapters import BaseAcAdapter, HisenseAdapter, MideaAdapter
 from config import get_logger, settings, setup_logging
+from config.timing import measure_step, reset_request_timer, start_request_timer
 from enums import Brand
 from schemas import AcCommand, AcStatus, BaseSession, LoginRequest
 from session_store import KeyringSessionManager
@@ -98,11 +99,31 @@ async def catch_unhandled_errors(request: Request, call_next):
         return JSONResponse(status_code=500, content={"detail": "Erro interno do servidor."})
 
 
+@app.middleware("http")
+async def measure_endpoint_timing(request: Request, call_next):
+    """Mede o tempo total e todas as sub-etapas de cada endpoint, expondo em Server-Timing."""
+    timer, token = start_request_timer()
+    try:
+        response = await call_next(request)
+    finally:
+        total_ms = timer.total_ms()
+        server_timing = timer.header_value()
+        summary = timer.log_summary()
+        reset_request_timer(token)
+
+    response.headers["Server-Timing"] = server_timing
+    response.headers["X-Process-Time-Ms"] = f"{total_ms:.1f}"
+    logger.info("[TIMING] %s %s -> %s", request.method, request.url.path, summary)
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
+    expose_headers=["Server-Timing", "X-Process-Time-Ms"],
+    max_age=86400,
     allow_credentials=True,
 )
 
@@ -120,7 +141,8 @@ async def _run_with_reconnect(operation: Callable[[BaseAcAdapter[BaseSession]], 
     """Executa operações no adapter em memória e renova a sessão via cofre do Windows se o token expirar."""
     adapter = _require_adapter()
     try:
-        return await operation(adapter)
+        with measure_step("adapter_call"):
+            return await operation(adapter)
     except Exception as exc:
         lower = str(exc).lower()
         is_expired = any(token in lower for token in ("401", "token", "expired", "unauthorized", "login"))
@@ -128,10 +150,12 @@ async def _run_with_reconnect(operation: Callable[[BaseAcAdapter[BaseSession]], 
             saved = session_manager.load()
             if saved:
                 logger.info("Sessão Hisense expirada — renovando via cofre do Windows")
-                refreshed_adapter = _create_adapter(saved.brand)
-                await refreshed_adapter.restore(saved)
-                app.state.adapter = refreshed_adapter
-                return await operation(refreshed_adapter)
+                with measure_step("session_restore"):
+                    refreshed_adapter = _create_adapter(saved.brand)
+                    await refreshed_adapter.restore(saved)
+                    app.state.adapter = refreshed_adapter
+                with measure_step("adapter_retry"):
+                    return await operation(refreshed_adapter)
         raise
 
 
@@ -151,8 +175,10 @@ async def health():
 async def auth_login(payload: LoginRequest):
     logger.info("Login solicitado (brand=%s)", payload.brand.value)
     adapter = _create_adapter(payload.brand)
-    session = await adapter.login(payload.email, payload.password)
-    session_manager.save(session)
+    with measure_step("adapter_login"):
+        session = await adapter.login(payload.email, payload.password)
+    with measure_step("keyring_save"):
+        session_manager.save(session)
     app.state.adapter = adapter
     app.state.brand = payload.brand
     logger.info("Login realizado com sucesso (device=%s)", session.device_name)
@@ -174,8 +200,8 @@ async def auth_logout():
 
 
 @app.get("/ac/status", response_model=AcStatus)
-async def get_ac_status():
-    return await _run_with_reconnect(lambda adapter: adapter.get_status())
+async def get_ac_status(force: bool = False):
+    return await _run_with_reconnect(lambda adapter: adapter.get_status(force=force))
 
 
 @app.post("/ac/command", response_model=AcStatus)
