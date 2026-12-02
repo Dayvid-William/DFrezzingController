@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, type Component } from 'vue';
 import {
   Activity,
   AlertCircle,
@@ -47,6 +47,7 @@ const emit = defineEmits<{
 }>();
 
 const status = ref<AcStatus | null>(null);
+const lastConfirmedStatus = ref<AcStatus | null>(null);
 const isInitialLoading = ref(true);
 const isSyncing = ref(false);
 const errorBanner = ref<{ title: string; message: string } | null>(null);
@@ -56,16 +57,29 @@ const updateNotice = ref<UpdateCheckResult | null>(null);
 const showLogoutConfirm = ref(false);
 
 let pollTimer: number | undefined;
+let verifyTimer: number | undefined;
+let commandSeq = 0;
+let queuedPayload: AcCommandPayload | null = null;
+
+type TrackedStatusKey = 'power' | 'mode' | 'targetTemp' | 'fanSpeed' | 'swing' | 'eco' | 'sleep';
+
+interface PendingOverride {
+  value: AcStatus[TrackedStatusKey];
+  expiresAt: number;
+}
+
+const PROPAGATION_GRACE_MS = 25000;
+const pendingOverrides = new Map<TrackedStatusKey, PendingOverride>();
 
 interface ModeMenuItem {
   key: string;
   modeId?: AcMode;
   isEco?: boolean;
   label: string;
-  icon: any;
+  icon: Component;
 }
 
-const BASE_MODE_OPTIONS: { id: AcMode; label: string; icon: any }[] = [
+const BASE_MODE_OPTIONS: { id: AcMode; label: string; icon: Component }[] = [
   { id: 'cool', label: 'Refrigerar', icon: Snowflake },
   { id: 'heat', label: 'Aquecer', icon: Flame },
   { id: 'dry', label: 'Desumid.', icon: Droplets },
@@ -160,7 +174,7 @@ function isModeItemActive(item: ModeMenuItem): boolean {
 }
 
 function handleModeItemClick(item: ModeMenuItem) {
-  if (!status.value || !status.value.power || isSyncing.value) return;
+  if (!status.value || !status.value.power) return;
 
   if (item.isEco) {
     dispatchCommand({ eco: !status.value.eco });
@@ -196,30 +210,8 @@ function handleKeydown(event: KeyboardEvent) {
   }
 }
 
-async function fetchStatus(silent = false) {
-  if (isSyncing.value) return;
-  if (!silent) isSyncing.value = true;
-
-  try {
-    const latest = await acService.getStatus();
-    status.value = latest;
-    errorBanner.value = null;
-  } catch (err) {
-    if (!silent) {
-      handleError(err);
-    }
-  } finally {
-    isInitialLoading.value = false;
-    isSyncing.value = false;
-  }
-}
-
-async function dispatchCommand(payload: AcCommandPayload) {
-  if (!status.value || isSyncing.value) return;
-
-  const previous = { ...status.value };
-  status.value = {
-    ...status.value,
+function payloadToStatusPatch(payload: AcCommandPayload): Partial<AcStatus> {
+  return {
     ...(payload.power !== undefined ? { power: payload.power } : {}),
     ...(payload.mode !== undefined ? { mode: payload.mode } : {}),
     ...(payload.target_temp !== undefined ? { targetTemp: payload.target_temp } : {}),
@@ -228,17 +220,123 @@ async function dispatchCommand(payload: AcCommandPayload) {
     ...(payload.eco !== undefined ? { eco: payload.eco } : {}),
     ...(payload.sleep !== undefined ? { sleep: payload.sleep } : {}),
   };
+}
 
-  isSyncing.value = true;
-  errorBanner.value = null;
+function registerPendingOverrides(patch: Partial<AcStatus>) {
+  const expiresAt = Date.now() + PROPAGATION_GRACE_MS;
+  (Object.keys(patch) as TrackedStatusKey[]).forEach((key) => {
+    const value = patch[key];
+    if (value !== undefined) {
+      pendingOverrides.set(key, { value, expiresAt });
+    }
+  });
+}
+
+function mergeWithPendingOverrides(incoming: AcStatus): AcStatus {
+  const now = Date.now();
+  const merged: AcStatus = { ...incoming };
+
+  for (const [key, entry] of pendingOverrides.entries()) {
+    if (now >= entry.expiresAt || incoming[key] === entry.value) {
+      pendingOverrides.delete(key);
+    } else {
+      Object.assign(merged, { [key]: entry.value });
+    }
+  }
+
+  return merged;
+}
+
+function scheduleVerificationSync() {
+  if (verifyTimer) clearTimeout(verifyTimer);
+  verifyTimer = window.setTimeout(() => {
+    if (!isSyncing.value && !queuedPayload) {
+      fetchStatus(true);
+    }
+  }, 12000);
+}
+
+async function fetchStatus(silent = false) {
+  const seqAtStart = commandSeq;
+  if (!silent) {
+    pendingOverrides.clear();
+    isSyncing.value = true;
+  }
 
   try {
-    status.value = await acService.sendCommand(payload);
+    const latest = await acService.getStatus(!silent);
+    if (silent && seqAtStart !== commandSeq) return;
+
+    lastConfirmedStatus.value = latest;
+    status.value = silent ? mergeWithPendingOverrides(latest) : latest;
+    errorBanner.value = null;
   } catch (err) {
-    status.value = previous;
-    handleError(err);
+    if (!silent) {
+      handleError(err);
+    }
+  } finally {
+    isInitialLoading.value = false;
+    if (!silent && !queuedPayload) {
+      isSyncing.value = false;
+    }
+  }
+}
+
+function dispatchCommand(payload: AcCommandPayload) {
+  if (!status.value) return;
+
+  commandSeq += 1;
+  if (verifyTimer) clearTimeout(verifyTimer);
+
+  const patch = payloadToStatusPatch(payload);
+
+  status.value = {
+    ...status.value,
+    ...patch,
+  };
+  registerPendingOverrides(patch);
+  errorBanner.value = null;
+
+  queuedPayload = {
+    ...(queuedPayload ?? {}),
+    ...payload,
+  };
+
+  if (!isSyncing.value) {
+    void flushCommandQueue();
+  }
+}
+
+async function flushCommandQueue() {
+  if (isSyncing.value) return;
+  isSyncing.value = true;
+
+  try {
+    while (queuedPayload) {
+      const batch = queuedPayload;
+      queuedPayload = null;
+      const patch = payloadToStatusPatch(batch);
+
+      try {
+        const serverResponse = await acService.sendCommand(batch);
+        lastConfirmedStatus.value = serverResponse;
+        if (status.value) {
+          status.value = mergeWithPendingOverrides(serverResponse);
+        }
+      } catch (err) {
+        (Object.keys(patch) as TrackedStatusKey[]).forEach((key) => {
+          pendingOverrides.delete(key);
+          if (status.value && lastConfirmedStatus.value) {
+            Object.assign(status.value, { [key]: lastConfirmedStatus.value[key] });
+          }
+        });
+        handleError(err);
+        break;
+      }
+    }
   } finally {
     isSyncing.value = false;
+    scheduleVerificationSync();
   }
 }
 
@@ -257,13 +355,16 @@ onMounted(async () => {
   window.addEventListener('keydown', handleKeydown);
   await fetchStatus(false);
   pollTimer = window.setInterval(() => {
-    fetchStatus(true);
+    if (!isSyncing.value && !queuedPayload) {
+      fetchStatus(true);
+    }
   }, 15000);
 });
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown);
   if (pollTimer) clearInterval(pollTimer);
+  if (verifyTimer) clearTimeout(verifyTimer);
 });
 </script>
 
@@ -386,7 +487,7 @@ onUnmounted(() => {
                 type="button"
                 class="mode-pill"
                 :class="{ active: isModeItemActive(item) }"
-                :disabled="!status.power || isSyncing"
+                :disabled="!status.power"
                 @click="handleModeItemClick(item)"
             >
               <component :is="item.icon" :size="19" class="mode-icon" />
@@ -399,7 +500,7 @@ onUnmounted(() => {
                 :target-temp="status.targetTemp"
                 :fan-speed="status.fanSpeed"
                 :unit="unit"
-                :disabled="!status.power || isSyncing"
+                :disabled="!status.power"
                 @change="(temp) => dispatchCommand({ target_temp: temp })"
                 @update:unit="(u) => emit('update:unit', u)"
             />
@@ -412,7 +513,6 @@ onUnmounted(() => {
               type="button"
               class="power-banner-btn"
               :class="{ active: status.power }"
-              :disabled="isSyncing"
               @click="dispatchCommand({ power: !status.power })"
           >
             <Power :size="20" />
@@ -427,7 +527,7 @@ onUnmounted(() => {
                     v-if="status.capabilities.swing"
                     type="button"
                     class="dock-action"
-                    :disabled="!status.power || isSyncing"
+                    :disabled="!status.power"
                     @click="dispatchCommand({ swing: !status.swing })"
                 >
                   <span class="action-circle" :class="{ activeBlue: status.swing && status.power }">
@@ -441,7 +541,7 @@ onUnmounted(() => {
                     v-if="status.capabilities.sleep"
                     type="button"
                     class="dock-action"
-                    :disabled="!status.power || isSyncing"
+                    :disabled="!status.power"
                     @click="dispatchCommand({ sleep: !status.sleep })"
                 >
                   <span class="action-circle" :class="{ activeBlue: status.sleep && status.power }">
@@ -468,7 +568,7 @@ onUnmounted(() => {
                     type="button"
                     class="fan-option-btn"
                     :class="{ active: status.fanSpeed === fan.id && status.power }"
-                    :disabled="!status.power || isSyncing"
+                    :disabled="!status.power"
                     @click="dispatchCommand({ fan_speed: fan.id })"
                 >
                   <Sparkles v-if="fan.level === 0" :size="15" />
