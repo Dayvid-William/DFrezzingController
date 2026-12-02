@@ -20,19 +20,21 @@ function normalizeStatus(raw: Record<string, any>): AcStatus {
     return {
         power: Boolean(raw.power ?? raw.is_on ?? false),
         mode: (raw.mode ?? 'cool') as AcMode,
-        targetTemp: Number(raw.target_temp ?? raw.targetTemp ?? 22),
+        targetTemp: Number(raw.targetTemp ?? raw.target_temp ?? 22),
         currentTemp:
-            raw.current_temp !== undefined && raw.current_temp !== null
-                ? Number(raw.current_temp)
-                : raw.currentTemp !== undefined && raw.currentTemp !== null
-                    ? Number(raw.currentTemp)
-                    : null,
-        fanSpeed: (raw.fan_speed ?? raw.fanSpeed ?? 'auto') as FanSpeed,
+            raw.ambientTemp !== undefined && raw.ambientTemp !== null
+                ? Number(raw.ambientTemp)
+                : raw.current_temp !== undefined && raw.current_temp !== null
+                    ? Number(raw.current_temp)
+                    : raw.currentTemp !== undefined && raw.currentTemp !== null
+                        ? Number(raw.currentTemp)
+                        : null,
+        fanSpeed: (raw.fanSpeed ?? raw.fan_speed ?? 'auto') as FanSpeed,
         swing: Boolean(raw.swing ?? raw.vertical_swing ?? false),
         eco: Boolean(raw.eco ?? raw.eco_mode ?? false),
         sleep: Boolean(raw.sleep ?? raw.sleep_mode ?? false),
         online: raw.online !== undefined ? Boolean(raw.online) : true,
-        deviceName: raw.device_name ?? raw.deviceName,
+        deviceName: raw.deviceName ?? raw.device_name,
         capabilities: {
             modes: Array.isArray(caps.modes ?? raw.supported_modes)
                 ? (caps.modes ?? raw.supported_modes)

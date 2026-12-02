@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import TypeVar
@@ -13,8 +14,27 @@ from enums import Brand
 from schemas import AcCommand, AcStatus, BaseSession, LoginRequest
 from session_store import KeyringSessionManager
 
+
+class QuietStatusPollFilter(logging.Filter):
+    """Oculta logs repetitivos de GET /ac/status bem-sucedidos, mantendo erros visíveis."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        if "GET /ac/status" not in msg:
+            return True
+        if record.levelno >= logging.WARNING:
+            return True
+        if any(code in msg for code in (" 400", " 401", " 403", " 404", " 500", " 502", " 503", " 504")):
+            return True
+        return False
+
+
 setup_logging()
 logger = get_logger("main")
+
+_status_filter = QuietStatusPollFilter()
+logger.addFilter(_status_filter)
+logging.getLogger("uvicorn.access").addFilter(_status_filter)
 
 T = TypeVar("T")
 

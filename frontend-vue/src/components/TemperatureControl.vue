@@ -85,7 +85,6 @@ function toggleUnit() {
       {{ disabled ? 'DESLIGADO' : `FAN ${FAN_LABELS[fanSpeed]}` }}
     </span>
 
-    <!-- Seletor Celsius / Fahrenheit no lugar do botão de energia -->
     <button
         type="button"
         class="unit-switch-pill"
@@ -184,7 +183,6 @@ function toggleUnit() {
   color: var(--muted);
 }
 
-/* Botão Pílula Celsius / Fahrenheit */
 .unit-switch-pill {
   margin-top: 4px;
   display: inline-flex;

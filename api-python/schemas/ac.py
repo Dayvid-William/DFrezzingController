@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 from enums import Brand, FanSpeed, SwingMode, WorkMode
 
 
@@ -23,9 +23,17 @@ class AcStatus(BaseModel):
 
 class AcCommand(BaseModel):
     power: bool | None = None
-    targetTemp: int | None = Field(default=None, ge=16, le=30)
+    targetTemp: int | None = Field(
+        default=None,
+        ge=16,
+        le=30,
+        validation_alias=AliasChoices("targetTemp", "target_temp"),
+    )
     mode: WorkMode | None = None
-    fanSpeed: FanSpeed | None = None
+    fanSpeed: FanSpeed | None = Field(
+        default=None,
+        validation_alias=AliasChoices("fanSpeed", "fan_speed"),
+    )
     swing: SwingMode | None = None
     eco: bool | None = None
     sleep: bool | None = None
