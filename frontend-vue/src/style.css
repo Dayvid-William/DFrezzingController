@@ -1,13 +1,13 @@
 :root {
   --bg: #0D0D0D;
   --surface: #161616;
-  --text: #FFFFFF;
+  --border: rgba(255, 255, 255, 0.09);
+  --text: #F4F4F5;
   --muted: #A1A1AA;
   --accent-1: #00FF85;
   --accent-2: #1E90FF;
-  --border: rgba(255, 255, 255, 0.10);
 
-  font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   color-scheme: dark;
 }
 
@@ -18,9 +18,11 @@
 }
 
 html,
-body {
+body,
+#app {
+  width: 100%;
+  min-height: 100vh;
   background-color: var(--bg);
   color: var(--text);
-  min-height: 100vh;
   -webkit-font-smoothing: antialiased;
 }
