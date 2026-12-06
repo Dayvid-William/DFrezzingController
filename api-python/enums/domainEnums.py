@@ -24,3 +24,8 @@ class FanSpeed(StrEnum):
 class SwingMode(StrEnum):
     OFF = "off"
     VERTICAL = "vertical"
+
+
+class TempUnit(StrEnum):
+    CELSIUS = "C"
+    FAHRENHEIT = "F"

@@ -1,5 +1,5 @@
 from pydantic import AliasChoices, BaseModel, Field
-from enums import Brand, FanSpeed, SwingMode, WorkMode
+from enums import Brand, FanSpeed, SwingMode, TempUnit, WorkMode
 
 
 class LoginRequest(BaseModel):
@@ -19,6 +19,7 @@ class AcStatus(BaseModel):
     swing: SwingMode | None = None
     eco: bool | None = None
     sleep: bool | None = None
+    tempUnit: TempUnit | None = None
 
 
 class AcCommand(BaseModel):
@@ -37,3 +38,7 @@ class AcCommand(BaseModel):
     swing: SwingMode | None = None
     eco: bool | None = None
     sleep: bool | None = None
+    tempUnit: TempUnit | None = Field(
+        default=None,
+        validation_alias=AliasChoices("tempUnit", "temp_unit"),
+    )

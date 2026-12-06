@@ -4,6 +4,7 @@ import type {
     AcMode,
     AcStatus,
     FanSpeed,
+    TempUnit,
 } from '../types/ac.ts';
 
 const BASE_URL = (import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000').replace(
@@ -16,6 +17,9 @@ const DEFAULT_FANS: FanSpeed[] = ['auto', 'low', 'medium', 'high'];
 
 function normalizeStatus(raw: Record<string, any>): AcStatus {
     const caps = raw.capabilities ?? {};
+    const rawTempUnit = raw.tempUnit ?? raw.temp_unit;
+    const tempUnit: TempUnit | undefined =
+        rawTempUnit === 'C' || rawTempUnit === 'F' ? rawTempUnit : undefined;
 
     return {
         power: Boolean(raw.power ?? raw.is_on ?? false),
@@ -35,6 +39,7 @@ function normalizeStatus(raw: Record<string, any>): AcStatus {
         sleep: Boolean(raw.sleep ?? raw.sleep_mode ?? false),
         online: raw.online !== undefined ? Boolean(raw.online) : true,
         deviceName: raw.deviceName ?? raw.device_name,
+        ...(tempUnit ? { tempUnit } : {}),
         capabilities: {
             modes: Array.isArray(caps.modes ?? raw.supported_modes)
                 ? (caps.modes ?? raw.supported_modes)
