@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from adapters.baseAdapter import BaseAcAdapter
 from config.logging import get_logger
 from config.timing import measure_step
+from enums import HisenseProperty, TempUnit
 from mappers import HisenseMapper
 from schemas import AcCommand, AcStatus, HisenseSession
 
@@ -69,6 +70,8 @@ class HisenseAdapter(BaseAcAdapter[HisenseSession]):
             "swing": ("swing",),
             "eco": ("eco",),
             "sleep": ("sleep",),
+            "tempUnit": ("tempUnit", "temp_unit"),
+            "temp_unit": ("tempUnit", "temp_unit"),
         }
 
         for cmd_key, value in cmd_data.items():
@@ -146,7 +149,12 @@ class HisenseAdapter(BaseAcAdapter[HisenseSession]):
 
     async def send_command(self, command: AcCommand) -> AcStatus:
         client, device = self._require_device()
-        payload = HisenseMapper.to_vendor_payload(command)
+        current_unit = (
+            self._last_status.tempUnit
+            if self._last_status is not None and self._last_status.tempUnit is not None
+            else HisenseMapper.parse_temp_unit(device.status_list.get(HisenseProperty.TEMP_TYPE))
+        ) or TempUnit.CELSIUS
+        payload = HisenseMapper.to_vendor_payload(command, current_unit=current_unit)
 
         if payload:
             try:

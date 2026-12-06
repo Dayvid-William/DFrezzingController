@@ -27,6 +27,7 @@ class MideaAdapter(BaseAcAdapter[MideaSession]):
         self.session_manager = session_manager
         self.device: MideaAC | None = None
         self.session: MideaSession | None = None
+        self._state_loaded: bool = False
         self._pending_fields: dict[str, tuple[object, float]] = {}
 
     def _require_device(self) -> tuple[MideaAC, MideaSession]:
@@ -50,6 +51,8 @@ class MideaAdapter(BaseAcAdapter[MideaSession]):
             "swing": ("swing",),
             "eco": ("eco",),
             "sleep": ("sleep",),
+            "tempUnit": ("tempUnit", "temp_unit"),
+            "temp_unit": ("tempUnit", "temp_unit"),
         }
 
         for cmd_key, value in cmd_data.items():
@@ -224,6 +227,7 @@ class MideaAdapter(BaseAcAdapter[MideaSession]):
                 detail=f"Erro de comunicação LAN com o ar-condicionado Midea: {exc}",
             ) from exc
         self.device = dev
+        self._state_loaded = False
 
     async def get_status(self, force: bool = False) -> AcStatus:
         if force:
@@ -234,12 +238,17 @@ class MideaAdapter(BaseAcAdapter[MideaSession]):
                 await dev.refresh()
 
         await self._run_with_dhcp_recovery(_refresh)
+        self._state_loaded = True
         device, session = self._require_device()
         raw_status = MideaMapper.to_status(device, session)
         return self._apply_pending_fields(raw_status)
 
     async def send_command(self, command: AcCommand) -> AcStatus:
         async def _apply_and_send(dev: MideaAC) -> None:
+            if not self._state_loaded:
+                with measure_step("midea_lan_prerefresh"):
+                    await dev.refresh()
+                self._state_loaded = True
             MideaMapper.apply_command(dev, command)
             with measure_step("midea_lan_apply"):
                 await dev.apply()

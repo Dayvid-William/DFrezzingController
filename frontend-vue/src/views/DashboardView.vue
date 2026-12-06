@@ -63,7 +63,15 @@ let pendingTempValue: number | null = null;
 let commandSeq = 0;
 let queuedPayload: AcCommandPayload | null = null;
 
-type TrackedStatusKey = 'power' | 'mode' | 'targetTemp' | 'fanSpeed' | 'swing' | 'eco' | 'sleep';
+type TrackedStatusKey =
+    | 'power'
+    | 'mode'
+    | 'targetTemp'
+    | 'fanSpeed'
+    | 'swing'
+    | 'eco'
+    | 'sleep'
+    | 'tempUnit';
 
 interface PendingOverride {
   value: AcStatus[TrackedStatusKey];
@@ -225,6 +233,17 @@ function handleModeItemClick(item: ModeMenuItem) {
   }
 }
 
+function handleUnitChange(nextUnit: TempUnit) {
+  emit('update:unit', nextUnit);
+
+  if (status.value) {
+    dispatchCommand({
+      tempUnit: nextUnit,
+      temp_unit: nextUnit,
+    });
+  }
+}
+
 async function handleFindUpdate() {
   if (isCheckingUpdate.value) return;
   isCheckingUpdate.value = true;
@@ -249,6 +268,7 @@ function handleKeydown(event: KeyboardEvent) {
 function payloadToStatusPatch(payload: AcCommandPayload): Partial<AcStatus> {
   const nextTemp = payload.targetTemp ?? payload.target_temp;
   const nextFan = payload.fanSpeed ?? payload.fan_speed;
+  const nextUnit = payload.tempUnit ?? payload.temp_unit;
 
   return {
     ...(payload.power !== undefined ? { power: payload.power } : {}),
@@ -258,6 +278,7 @@ function payloadToStatusPatch(payload: AcCommandPayload): Partial<AcStatus> {
     ...(payload.swing !== undefined ? { swing: payload.swing } : {}),
     ...(payload.eco !== undefined ? { eco: payload.eco } : {}),
     ...(payload.sleep !== undefined ? { sleep: payload.sleep } : {}),
+    ...(nextUnit !== undefined ? { tempUnit: nextUnit } : {}),
   };
 }
 
@@ -625,7 +646,7 @@ onUnmounted(() => {
                 :unit="unit"
                 :disabled="!status.power"
                 @change="(temp) => dispatchCommand({ targetTemp: temp })"
-                @update:unit="(u) => emit('update:unit', u)"
+                @update:unit="handleUnitChange"
             />
           </div>
         </section>

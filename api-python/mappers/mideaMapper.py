@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from msmart.device import AirConditioner as MideaAC
-from enums import Brand, FanSpeed, SwingMode, WorkMode
+from enums import Brand, FanSpeed, SwingMode, TempUnit, WorkMode
 from schemas import AcCommand, AcStatus, MideaSession
 
 _DOMAIN_TO_MIDEA_MODE: dict[WorkMode, MideaAC.OperationalMode] = {
@@ -65,6 +65,11 @@ def _apply_sleep(dev: MideaAC, cmd: AcCommand) -> None:
         dev.sleep_mode = cmd.sleep
 
 
+def _apply_temp_unit(dev: MideaAC, cmd: AcCommand) -> None:
+    if cmd.tempUnit is not None:
+        dev.fahrenheit = cmd.tempUnit == TempUnit.FAHRENHEIT
+
+
 _COMMAND_APPLIERS: dict[str, Callable[[MideaAC, AcCommand], None]] = {
     "power": _apply_power,
     "targetTemp": _apply_temp,
@@ -73,6 +78,7 @@ _COMMAND_APPLIERS: dict[str, Callable[[MideaAC, AcCommand], None]] = {
     "swing": _apply_swing,
     "eco": _apply_eco,
     "sleep": _apply_sleep,
+    "tempUnit": _apply_temp_unit,
 }
 
 
@@ -81,6 +87,7 @@ class MideaMapper:
     def to_status(device: MideaAC, session: MideaSession) -> AcStatus:
         swing_active = bool(getattr(device, "swing_vertical", False))
         indoor_temp = device.indoor_temperature
+        is_fahrenheit = bool(getattr(device, "fahrenheit", False))
         return AcStatus(
             brand=Brand.MIDEA,
             deviceName=session.device_name,
@@ -92,6 +99,7 @@ class MideaMapper:
             swing=SwingMode.VERTICAL if swing_active else SwingMode.OFF,
             eco=bool(getattr(device, "eco_mode", False)),
             sleep=bool(getattr(device, "sleep_mode", False)),
+            tempUnit=TempUnit.FAHRENHEIT if is_fahrenheit else TempUnit.CELSIUS,
         )
 
     @staticmethod
