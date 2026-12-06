@@ -75,6 +75,8 @@ const POLL_INTERVAL_MS = 20000;
 const PROPAGATION_GRACE_MS = 25000;
 const pendingOverrides = new Map<TrackedStatusKey, PendingOverride>();
 
+const shouldDebounceTemp = computed(() => props.device.brand === 'hisense');
+
 interface ModeMenuItem {
   key: string;
   modeId?: AcMode;
@@ -405,7 +407,11 @@ function dispatchCommand(payload: AcCommandPayload) {
   if (hasTemp && !hasOtherKeys) {
     const tempVal = payload.targetTemp ?? payload.target_temp;
     if (tempVal !== undefined) {
-      handleTemperatureChange(tempVal);
+      if (shouldDebounceTemp.value) {
+        handleTemperatureChange(tempVal);
+      } else {
+        enqueueCommand({ targetTemp: tempVal });
+      }
     }
     return;
   }
@@ -949,7 +955,7 @@ onUnmounted(() => {
   grid-template-columns: 210px 1fr;
   align-items: center;
   gap: 40px;
-  padding: 4px 16px;
+  padding: 4px 0;
 }
 
 .modes-column {
@@ -1000,8 +1006,9 @@ onUnmounted(() => {
 .center-control-column {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-end;
   justify-content: center;
+  padding-right: 0;
 }
 
 .bottom-stack {
@@ -1405,9 +1412,14 @@ onUnmounted(() => {
   }
 
   .hero-split {
-    grid-template-columns: 145px 1fr;
-    gap: 16px;
+    grid-template-columns: 130px 1fr;
+    gap: 12px;
     padding: 6px 0;
+  }
+
+  .center-control-column {
+    align-items: flex-end;
+    padding-right: 0;
   }
 
   .dock-actions-row {

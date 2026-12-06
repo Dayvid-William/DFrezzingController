@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { Minus, Plus } from 'lucide-vue-next';
+import TemperatureArcDial from './TemperatureArcDial.vue';
 import {
   formatTempValue,
   getThermalColor,
@@ -29,17 +30,25 @@ const FAN_LABELS: Record<FanSpeed, string> = {
   high: 'Alta',
 };
 
-const displayedTemp = computed(() => formatTempValue(props.targetTemp, props.unit));
+const previewTemp = ref<number | null>(null);
 
-const activeColor = computed(() =>
-    props.disabled ? '#71717A' : getThermalColor(props.targetTemp)
+const effectiveTemp = computed(() =>
+    previewTemp.value !== null ? previewTemp.value : props.targetTemp
 );
 
-const canDecrease = computed(() => !props.disabled && props.targetTemp > MIN_TEMP);
-const canIncrease = computed(() => !props.disabled && props.targetTemp < MAX_TEMP);
+const displayedTemp = computed(() =>
+    formatTempValue(effectiveTemp.value, props.unit)
+);
+
+const activeColor = computed(() =>
+    props.disabled ? '#71717A' : getThermalColor(effectiveTemp.value)
+);
+
+const canDecrease = computed(() => !props.disabled && effectiveTemp.value > MIN_TEMP);
+const canIncrease = computed(() => !props.disabled && effectiveTemp.value < MAX_TEMP);
 
 function step(delta: number) {
-  const next = Math.max(MIN_TEMP, Math.min(MAX_TEMP, props.targetTemp + delta));
+  const next = Math.max(MIN_TEMP, Math.min(MAX_TEMP, effectiveTemp.value + delta));
   if (next !== props.targetTemp) {
     emit('change', next);
   }
@@ -51,39 +60,59 @@ function toggleUnit() {
 </script>
 
 <template>
-  <div class="horizontal-thermostat" :class="{ isOff: disabled }">
-    <div class="dial-row">
-      <button
-          type="button"
-          class="round-step-btn"
-          :disabled="!canDecrease"
-          aria-label="Diminuir temperatura"
-          @click="step(-1)"
-      >
-        <Minus :size="24" />
-      </button>
+  <div class="radial-thermostat" :class="{ isOff: disabled }">
+    <div class="dial-stage">
+      <!-- Disco radial por trás do arco (z-index: 1) -->
+      <div
+          class="dial-backdrop-disc"
+          :style="{
+          background: `radial-gradient(circle at 50% 50%, ${activeColor}24 0%, rgba(22, 22, 22, 0.62) 68%, transparent 100%)`,
+        }"
+      />
 
-      <div class="temp-line">
-        <span class="temp-digits" :style="{ color: activeColor }">
-          {{ displayedTemp }}
+      <!-- Arco SVG e marcador (z-index: 2) -->
+      <TemperatureArcDial
+          :target-temp="targetTemp"
+          :unit="unit"
+          :disabled="disabled"
+          @preview="(temp) => { previewTemp = temp; }"
+          @change="(temp) => emit('change', temp)"
+      />
+
+      <!-- Pilha central alinhada exatamente ao centro do círculo (204px, 170px) -->
+      <div class="dial-center-stack">
+        <button
+            type="button"
+            class="inner-step-btn"
+            :disabled="!canIncrease"
+            aria-label="Aumentar temperatura"
+            @click="step(1)"
+        >
+          <Plus :size="20" />
+        </button>
+
+        <div class="temp-readout">
+          <span class="temp-digits" :style="{ color: activeColor }">
+            {{ displayedTemp }}
+          </span>
+          <span class="temp-unit" :style="{ color: activeColor }">°{{ unit }}</span>
+        </div>
+
+        <span class="fan-subtext">
+          {{ disabled ? 'DESLIGADO' : `FAN ${FAN_LABELS[fanSpeed]}` }}
         </span>
-        <span class="temp-unit" :style="{ color: activeColor }">°{{ unit }}</span>
+
+        <button
+            type="button"
+            class="inner-step-btn"
+            :disabled="!canDecrease"
+            aria-label="Diminuir temperatura"
+            @click="step(-1)"
+        >
+          <Minus :size="20" />
+        </button>
       </div>
-
-      <button
-          type="button"
-          class="round-step-btn"
-          :disabled="!canIncrease"
-          aria-label="Aumentar temperatura"
-          @click="step(1)"
-      >
-        <Plus :size="24" />
-      </button>
     </div>
-
-    <span class="fan-subtext">
-      {{ disabled ? 'DESLIGADO' : `FAN ${FAN_LABELS[fanSpeed]}` }}
-    </span>
 
     <button
         type="button"
@@ -98,93 +127,121 @@ function toggleUnit() {
 </template>
 
 <style scoped>
-.horizontal-thermostat {
+.radial-thermostat {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 14px;
-  padding: 10px 0;
+  gap: 8px;
 }
 
-.horizontal-thermostat.isOff .dial-row,
-.horizontal-thermostat.isOff .fan-subtext {
+.radial-thermostat.isOff .dial-center-stack {
   opacity: 0.65;
   transition: opacity 0.2s ease;
 }
 
-.dial-row {
+.dial-stage {
+  position: relative;
+  width: 340px;
+  height: 340px;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 44px;
+  user-select: none;
 }
 
-.round-step-btn {
-  width: 60px;
-  height: 60px;
+.dial-backdrop-disc {
+  position: absolute;
+  z-index: 1;
+  left: 204px;
+  top: 170px;
+  transform: translate(-50%, -50%);
+  width: 272px;
+  height: 272px;
   border-radius: 50%;
-  background: rgba(22, 22, 22, 0.78);
+  pointer-events: none;
+  transition: background 0.25s ease;
+}
+
+.dial-center-stack {
+  position: absolute;
+  z-index: 3;
+  left: 204px;
+  top: 170px;
+  transform: translate(-50%, -50%);
+  width: 156px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.inner-step-btn {
+  pointer-events: auto;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
   border: 1px solid rgba(255, 255, 255, 0.12);
   color: var(--text);
   display: grid;
   place-items: center;
   cursor: pointer;
-  flex-shrink: 0;
   transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease, transform 0.1s ease;
 }
 
-.round-step-btn:hover:not(:disabled) {
+.inner-step-btn:hover:not(:disabled) {
   border-color: var(--accent-2);
   color: var(--accent-2);
-  background: rgba(30, 144, 255, 0.16);
+  background: rgba(30, 144, 255, 0.18);
 }
 
-.round-step-btn:active:not(:disabled) {
-  transform: scale(0.94);
+.inner-step-btn:active:not(:disabled) {
+  transform: scale(0.93);
 }
 
-.round-step-btn:disabled {
-  opacity: 0.32;
+.inner-step-btn:disabled {
+  opacity: 0.3;
   cursor: not-allowed;
 }
 
-.temp-line {
+.temp-readout {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  line-height: 1;
-  user-select: none;
-  min-width: 156px;
+  line-height: 0.95;
+  margin-top: 2px;
 }
 
 .temp-digits {
-  font-size: 6.2rem;
+  font-size: 4.4rem;
   font-weight: 800;
   letter-spacing: -0.04em;
   font-variant-numeric: tabular-nums;
-  text-shadow: none;
   transition: color 0.2s ease;
 }
 
 .temp-unit {
-  font-size: 1.85rem;
+  font-size: 1.3rem;
   font-weight: 700;
-  margin-top: 12px;
-  margin-left: 4px;
-  text-shadow: none;
+  margin-top: 6px;
+  margin-left: 3px;
   transition: color 0.2s ease;
 }
 
 .fan-subtext {
-  font-size: 0.9rem;
+  font-size: 0.8rem;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   color: var(--muted);
+  text-align: center;
+  margin-bottom: 2px;
 }
 
 .unit-switch-pill {
-  margin-top: 4px;
+  margin-left: 68px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -201,11 +258,11 @@ function toggleUnit() {
 }
 
 .unit-option {
-  min-width: 46px;
-  height: 30px;
-  padding: 0 12px;
+  min-width: 44px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 999px;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   font-weight: 700;
   color: var(--muted);
   display: inline-flex;
@@ -217,5 +274,34 @@ function toggleUnit() {
 .unit-option.active {
   background: var(--accent-2);
   color: #FFFFFF;
+}
+
+@media (max-width: 720px) {
+  .dial-stage {
+    width: 260px;
+    height: 280px;
+  }
+
+  .dial-backdrop-disc {
+    left: 156px;
+    top: 140px;
+    width: 210px;
+    height: 210px;
+  }
+
+  .dial-center-stack {
+    left: 156px;
+    top: 140px;
+    width: 132px;
+    gap: 8px;
+  }
+
+  .unit-switch-pill {
+    margin-left: 52px;
+  }
+
+  .temp-digits {
+    font-size: 3.5rem;
+  }
 }
 </style>
