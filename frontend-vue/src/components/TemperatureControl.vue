@@ -44,6 +44,31 @@ const activeColor = computed(() =>
     props.disabled ? '#71717A' : getThermalColor(effectiveTemp.value)
 );
 
+const circleGradientBackground = computed(() => {
+  if (props.disabled) {
+    return 'radial-gradient(circle at 50% 45%, rgba(113, 113, 122, 0.12) 0%, rgba(22, 22, 22, 0.78) 72%, rgba(15, 15, 15, 0.92) 100%)';
+  }
+  return `radial-gradient(circle at 50% 35%, ${activeColor.value}44 0%, ${activeColor.value}1A 48%, rgba(18, 20, 26, 0.88) 78%, rgba(13, 13, 13, 0.96) 100%)`;
+});
+
+const tempNumberStyle = computed(() => {
+  if (props.disabled) {
+    return {
+      color: '#71717A',
+      backgroundImage: 'none',
+      WebkitBackgroundClip: 'border-box',
+      WebkitTextFillColor: '#71717A',
+    };
+  }
+
+  return {
+    color: 'transparent',
+    backgroundImage: `linear-gradient(180deg, #FFFFFF 10%, ${activeColor.value} 95%)`,
+    WebkitBackgroundClip: 'text',
+    WebkitTextFillColor: 'transparent',
+  };
+});
+
 const canDecrease = computed(() => !props.disabled && effectiveTemp.value > MIN_TEMP);
 const canIncrease = computed(() => !props.disabled && effectiveTemp.value < MAX_TEMP);
 
@@ -62,15 +87,12 @@ function toggleUnit() {
 <template>
   <div class="radial-thermostat" :class="{ isOff: disabled }">
     <div class="dial-stage">
-      <!-- Disco radial por trás do arco (z-index: 1) -->
+      <!-- Gradiente restrito apenas ao interior do círculo -->
       <div
           class="dial-backdrop-disc"
-          :style="{
-          background: `radial-gradient(circle at 50% 50%, ${activeColor}24 0%, rgba(22, 22, 22, 0.62) 68%, transparent 100%)`,
-        }"
+          :style="{ background: circleGradientBackground }"
       />
 
-      <!-- Arco SVG e marcador (z-index: 2) -->
       <TemperatureArcDial
           :target-temp="targetTemp"
           :unit="unit"
@@ -79,7 +101,6 @@ function toggleUnit() {
           @change="(temp) => emit('change', temp)"
       />
 
-      <!-- Pilha central alinhada exatamente ao centro do círculo (204px, 170px) -->
       <div class="dial-center-stack">
         <button
             type="button"
@@ -92,10 +113,10 @@ function toggleUnit() {
         </button>
 
         <div class="temp-readout">
-          <span class="temp-digits" :style="{ color: activeColor }">
+          <span class="temp-digits" :style="tempNumberStyle">
             {{ displayedTemp }}
           </span>
-          <span class="temp-unit" :style="{ color: activeColor }">°{{ unit }}</span>
+          <span class="temp-unit" :style="tempNumberStyle">°{{ unit }}</span>
         </div>
 
         <span class="fan-subtext">
@@ -220,7 +241,8 @@ function toggleUnit() {
   font-weight: 800;
   letter-spacing: -0.04em;
   font-variant-numeric: tabular-nums;
-  transition: color 0.2s ease;
+  background-clip: text;
+  transition: background-image 0.2s ease, color 0.2s ease;
 }
 
 .temp-unit {
@@ -228,7 +250,8 @@ function toggleUnit() {
   font-weight: 700;
   margin-top: 6px;
   margin-left: 3px;
-  transition: color 0.2s ease;
+  background-clip: text;
+  transition: background-image 0.2s ease, color 0.2s ease;
 }
 
 .fan-subtext {

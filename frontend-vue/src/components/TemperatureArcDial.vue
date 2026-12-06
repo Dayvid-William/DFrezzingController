@@ -150,7 +150,6 @@ function handlePointerUp(event: PointerEvent) {
       :aria-valuenow="formatTempValue(effectiveTemp, unit)"
       :aria-disabled="disabled"
   >
-    <!-- 1. Rótulos das extremidades -->
     <text
         :x="topPoint.x + 10"
         :y="topPoint.y + 4"
@@ -167,7 +166,6 @@ function handlePointerUp(event: PointerEvent) {
       {{ minLabel }}
     </text>
 
-    <!-- 2. Trilha base inativa (camada inferior) -->
     <path
         :d="trackArcPath"
         fill="none"
@@ -176,7 +174,6 @@ function handlePointerUp(event: PointerEvent) {
         stroke-linecap="round"
     />
 
-    <!-- 3. Arco de progresso ativo -->
     <path
         v-if="progressRatio > 0"
         :d="activeArcPath"
@@ -188,7 +185,6 @@ function handlePointerUp(event: PointerEvent) {
         :class="{ noTransition: isDragging }"
     />
 
-    <!-- 4. Área invisível ampliada para toque/clique na trilha -->
     <path
         :d="trackArcPath"
         fill="none"
@@ -202,7 +198,6 @@ function handlePointerUp(event: PointerEvent) {
         @pointercancel="handlePointerUp"
     />
 
-    <!-- 5. Marcador circular (thumb) sempre por cima da barra -->
     <g
         :transform="`translate(${thumbPoint.x.toFixed(2)}, ${thumbPoint.y.toFixed(2)})`"
         class="thumb-group"

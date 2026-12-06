@@ -26,7 +26,6 @@ import { updateService, type UpdateCheckResult } from '../api/updateService';
 import TemperatureControl from '../components/TemperatureControl.vue';
 import {
   formatTempValue,
-  getThermalColor,
   type AcCommandPayload,
   type AcMode,
   type AcStatus,
@@ -99,27 +98,6 @@ const FAN_OPTIONS: { id: FanSpeed; label: string; level: number }[] = [
   { id: 'medium', label: 'Média', level: 2 },
   { id: 'high', label: 'Alta', level: 3 },
 ];
-
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-const pageGradientStyle = computed(() => {
-  const isOn = Boolean(status.value?.power);
-  const baseHex = isOn && status.value
-      ? getThermalColor(status.value.targetTemp)
-      : '#1E90FF';
-
-  return {
-    '--glow-strong': hexToRgba(baseHex, isOn ? 0.34 : 0.20),
-    '--glow-soft': hexToRgba(baseHex, isOn ? 0.14 : 0.08),
-    '--glow-band': hexToRgba(baseHex, isOn ? 0.18 : 0.10),
-  };
-});
 
 const modeMenuItems = computed<ModeMenuItem[]>(() => {
   const supported = status.value?.capabilities.modes;
@@ -496,7 +474,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="dashboard-shell" :style="pageGradientStyle">
+  <main class="dashboard-shell">
     <div class="desktop-workspace">
       <header class="top-header">
         <div class="header-cluster left">
@@ -749,19 +727,12 @@ onUnmounted(() => {
 
 <style scoped>
 .dashboard-shell {
-  --glow-strong: rgba(30, 144, 255, 0.24);
-  --glow-soft: rgba(30, 144, 255, 0.10);
-  --glow-band: rgba(30, 144, 255, 0.14);
-
   min-height: 100vh;
   width: 100%;
   display: flex;
   justify-content: center;
   padding: 24px 32px 28px;
-  background:
-      radial-gradient(circle at 60% 36%, var(--glow-strong) 0%, var(--glow-soft) 36%, transparent 72%),
-      linear-gradient(180deg, #0D0D0D 0%, var(--glow-band) 44%, #0D0D0D 100%),
-      #0D0D0D;
+  background-color: #0D0D0D;
 }
 
 .desktop-workspace {
