@@ -21,6 +21,7 @@ export interface AcStatus {
     sleep: boolean;
     online: boolean;
     deviceName?: string;
+    tempUnit?: TempUnit;
     capabilities: AcCapabilities;
 }
 
@@ -34,6 +35,8 @@ export interface AcCommandPayload {
     swing?: boolean;
     eco?: boolean;
     sleep?: boolean;
+    tempUnit?: TempUnit;
+    temp_unit?: TempUnit;
 }
 
 export const MIN_TEMP = 16;
