@@ -26,6 +26,7 @@ import { updateService, type UpdateCheckResult } from '../api/updateService';
 import TemperatureControl from '../components/TemperatureControl.vue';
 import {
   formatTempValue,
+  getThermalColor,
   type AcCommandPayload,
   type AcMode,
   type AcStatus,
@@ -149,6 +150,23 @@ const ambientReading = computed(() => {
     return null;
   }
   return `${formatTempValue(status.value.currentTemp, props.unit)}°${props.unit}`;
+});
+
+const ambientValueStyle = computed(() => {
+  const current = status.value?.currentTemp;
+  if (current === null || current === undefined) {
+    return {
+      color: 'var(--text)',
+    };
+  }
+
+  const thermalHex = getThermalColor(current);
+  return {
+    color: 'transparent',
+    backgroundImage: `linear-gradient(180deg, #FFFFFF 5%, ${thermalHex} 95%)`,
+    WebkitBackgroundClip: 'text',
+    WebkitTextFillColor: 'transparent',
+  };
 });
 
 function isWindowActive(): boolean {
@@ -512,8 +530,13 @@ onUnmounted(() => {
             <span>{{ brandLabel }}</span>
             <span class="meta-dot">•</span>
             <span class="sensor-badge" title="Temperatura capturada pelo sensor interno">
-              <Thermometer :size="12" />
-              <span>Ambiente: <strong>{{ ambientReading ?? '--' }}</strong></span>
+              <Thermometer :size="12" class="ambient-thermometer" />
+              <span>
+                Ambiente:
+                <strong class="ambient-temp-value" :style="ambientValueStyle">
+                  {{ ambientReading ?? '--' }}
+                </strong>
+              </span>
             </span>
           </div>
         </div>
@@ -874,9 +897,16 @@ onUnmounted(() => {
   color: var(--muted);
 }
 
-.sensor-badge strong {
-  color: var(--text);
-  font-weight: 600;
+.ambient-thermometer {
+  color: var(--accent-2);
+  flex-shrink: 0;
+}
+
+.ambient-temp-value {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background-clip: text;
+  transition: background-image 0.2s ease, color 0.2s ease;
 }
 
 .update-toast {

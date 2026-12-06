@@ -87,7 +87,6 @@ function toggleUnit() {
 <template>
   <div class="radial-thermostat" :class="{ isOff: disabled }">
     <div class="dial-stage">
-      <!-- Gradiente restrito apenas ao interior do círculo -->
       <div
           class="dial-backdrop-disc"
           :style="{ background: circleGradientBackground }"
