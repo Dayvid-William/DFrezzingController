@@ -58,8 +58,8 @@ const showLogoutConfirm = ref(false);
 
 let pollTimer: number | undefined;
 let verifyTimer: number | undefined;
-let tempDebounceTimer: number | undefined;
-let pendingTempValue: number | null = null;
+let commandDebounceTimer: number | undefined;
+let pendingDebouncedPayload: AcCommandPayload | null = null;
 let commandSeq = 0;
 let queuedPayload: AcCommandPayload | null = null;
 
@@ -78,12 +78,12 @@ interface PendingOverride {
   expiresAt: number;
 }
 
-const TEMP_DEBOUNCE_MS = 300;
+const COMMAND_DEBOUNCE_MS = 300;
 const POLL_INTERVAL_MS = 20000;
 const PROPAGATION_GRACE_MS = 25000;
 const pendingOverrides = new Map<TrackedStatusKey, PendingOverride>();
 
-const shouldDebounceTemp = computed(() => props.device.brand === 'hisense');
+const shouldDebounceCommands = computed(() => props.device.brand === 'hisense');
 
 interface ModeMenuItem {
   key: string;
@@ -194,7 +194,7 @@ function startBackgroundPolling() {
   if (!isWindowActive()) return;
 
   pollTimer = window.setInterval(() => {
-    if (isWindowActive() && !isSyncing.value && !queuedPayload && pendingTempValue === null) {
+    if (isWindowActive() && !isSyncing.value && !queuedPayload && pendingDebouncedPayload === null) {
       void fetchStatus(true);
     }
   }, POLL_INTERVAL_MS);
@@ -203,7 +203,7 @@ function startBackgroundPolling() {
 function handleVisibilityOrFocusChange() {
   if (isWindowActive()) {
     startBackgroundPolling();
-    if (!isInitialLoading.value && !isSyncing.value && !queuedPayload && pendingTempValue === null) {
+    if (!isInitialLoading.value && !isSyncing.value && !queuedPayload && pendingDebouncedPayload === null) {
       void fetchStatus(true);
     }
   } else {
@@ -310,40 +310,43 @@ function mergeWithPendingOverrides(incoming: AcStatus): AcStatus {
 function scheduleVerificationSync() {
   if (verifyTimer) clearTimeout(verifyTimer);
   verifyTimer = window.setTimeout(() => {
-    if (isWindowActive() && !isSyncing.value && !queuedPayload && pendingTempValue === null) {
+    if (isWindowActive() && !isSyncing.value && !queuedPayload && pendingDebouncedPayload === null) {
       void fetchStatus(true);
     }
   }, 12000);
 }
 
-function clearPendingTempDebounce() {
-  if (tempDebounceTimer !== undefined) {
-    clearTimeout(tempDebounceTimer);
-    tempDebounceTimer = undefined;
+function clearPendingCommandDebounce() {
+  if (commandDebounceTimer !== undefined) {
+    clearTimeout(commandDebounceTimer);
+    commandDebounceTimer = undefined;
   }
-  pendingTempValue = null;
+  pendingDebouncedPayload = null;
 }
 
-function flushDebouncedTemperature() {
-  if (tempDebounceTimer !== undefined) {
-    clearTimeout(tempDebounceTimer);
-    tempDebounceTimer = undefined;
+function flushDebouncedCommands() {
+  if (commandDebounceTimer !== undefined) {
+    clearTimeout(commandDebounceTimer);
+    commandDebounceTimer = undefined;
   }
-  if (pendingTempValue === null) return;
+  if (!pendingDebouncedPayload) return;
 
-  const tempToSend = pendingTempValue;
-  pendingTempValue = null;
-  enqueueCommand({ targetTemp: tempToSend });
+  const payloadToSend = pendingDebouncedPayload;
+  pendingDebouncedPayload = null;
+  enqueueCommand(payloadToSend);
 }
 
-function handleTemperatureChange(temp: number) {
+function handleDebouncedCommand(payload: AcCommandPayload) {
   if (!status.value) return;
 
   commandSeq += 1;
   if (verifyTimer) clearTimeout(verifyTimer);
 
-  pendingTempValue = temp;
-  const patch: Partial<AcStatus> = { targetTemp: temp };
+  pendingDebouncedPayload = {
+    ...(pendingDebouncedPayload ?? {}),
+    ...payload,
+  };
+  const patch = payloadToStatusPatch(payload);
 
   status.value = {
     ...status.value,
@@ -352,19 +355,19 @@ function handleTemperatureChange(temp: number) {
   registerPendingOverrides(patch);
   errorBanner.value = null;
 
-  if (tempDebounceTimer !== undefined) {
-    clearTimeout(tempDebounceTimer);
+  if (commandDebounceTimer !== undefined) {
+    clearTimeout(commandDebounceTimer);
   }
 
-  tempDebounceTimer = window.setTimeout(() => {
-    flushDebouncedTemperature();
-  }, TEMP_DEBOUNCE_MS);
+  commandDebounceTimer = window.setTimeout(() => {
+    flushDebouncedCommands();
+  }, COMMAND_DEBOUNCE_MS);
 }
 
 async function fetchStatus(silent = false) {
   const seqAtStart = commandSeq;
   if (!silent) {
-    clearPendingTempDebounce();
+    clearPendingCommandDebounce();
     pendingOverrides.clear();
     isSyncing.value = true;
   }
@@ -382,7 +385,7 @@ async function fetchStatus(silent = false) {
     }
   } finally {
     isInitialLoading.value = false;
-    if (!silent && !queuedPayload && pendingTempValue === null) {
+    if (!silent && !queuedPayload && pendingDebouncedPayload === null) {
       isSyncing.value = false;
     }
   }
@@ -416,29 +419,39 @@ function enqueueCommand(payload: AcCommandPayload) {
 function dispatchCommand(payload: AcCommandPayload) {
   if (!status.value) return;
 
-  const hasTemp = payload.targetTemp !== undefined || payload.target_temp !== undefined;
+  const tempVal = payload.targetTemp ?? payload.target_temp;
+  const fanVal = payload.fanSpeed ?? payload.fan_speed;
+  const hasDebouncedKey = tempVal !== undefined || fanVal !== undefined;
   const hasOtherKeys = Object.keys(payload).some(
-      (key) => key !== 'targetTemp' && key !== 'target_temp'
+      (key) =>
+          key !== 'targetTemp' &&
+          key !== 'target_temp' &&
+          key !== 'fanSpeed' &&
+          key !== 'fan_speed'
   );
 
-  if (hasTemp && !hasOtherKeys) {
-    const tempVal = payload.targetTemp ?? payload.target_temp;
-    if (tempVal !== undefined) {
-      if (shouldDebounceTemp.value) {
-        handleTemperatureChange(tempVal);
-      } else {
-        enqueueCommand({ targetTemp: tempVal });
-      }
+  if (hasDebouncedKey && !hasOtherKeys) {
+    const normalizedPayload: AcCommandPayload = {
+      ...(tempVal !== undefined ? { targetTemp: tempVal } : {}),
+      ...(fanVal !== undefined ? { fanSpeed: fanVal } : {}),
+    };
+
+    if (shouldDebounceCommands.value) {
+      handleDebouncedCommand(normalizedPayload);
+    } else {
+      enqueueCommand(normalizedPayload);
     }
     return;
   }
 
-  if (pendingTempValue !== null) {
+  if (pendingDebouncedPayload !== null) {
     const combinedPayload: AcCommandPayload = {
-      targetTemp: pendingTempValue,
+      ...pendingDebouncedPayload,
       ...payload,
+      ...(tempVal !== undefined ? { targetTemp: tempVal } : {}),
+      ...(fanVal !== undefined ? { fanSpeed: fanVal } : {}),
     };
-    clearPendingTempDebounce();
+    clearPendingCommandDebounce();
     enqueueCommand(combinedPayload);
     return;
   }
@@ -507,7 +520,7 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', handleVisibilityOrFocusChange);
 
   stopBackgroundPolling();
-  clearPendingTempDebounce();
+  clearPendingCommandDebounce();
   if (verifyTimer) clearTimeout(verifyTimer);
 });
 </script>
