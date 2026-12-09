@@ -109,19 +109,19 @@ const FAN_OPTIONS: { id: FanSpeed; label: string; level: number }[] = [
 ];
 
 const modeMenuItems = computed<ModeMenuItem[]>(() => {
-  const supported = status.value?.capabilities.modes;
-  const filtered = supported
-      ? BASE_MODE_OPTIONS.filter((m) => supported.includes(m.id))
-      : BASE_MODE_OPTIONS;
+  if (!status.value) return [];
 
-  const items: ModeMenuItem[] = filtered.map((m) => ({
-    key: m.id,
-    modeId: m.id,
-    label: m.label,
-    icon: m.icon,
-  }));
+  const supportedModes = status.value.capabilities.modes;
+  const items: ModeMenuItem[] = BASE_MODE_OPTIONS
+      .filter((m) => supportedModes.includes(m.id))
+      .map((m) => ({
+        key: m.id,
+        modeId: m.id,
+        label: m.label,
+        icon: m.icon,
+      }));
 
-  if (status.value?.capabilities.eco ?? true) {
+  if (status.value.capabilities.eco) {
     items.push({
       key: 'eco',
       isEco: true,
@@ -134,9 +134,7 @@ const modeMenuItems = computed<ModeMenuItem[]>(() => {
 });
 
 const availableFans = computed(() => {
-  if (!status.value || !status.value.capabilities.fanSpeeds.length) {
-    return FAN_OPTIONS;
-  }
+  if (!status.value) return [];
   const supported = status.value.capabilities.fanSpeeds;
   return FAN_OPTIONS.filter((f) => supported.includes(f.id));
 });
@@ -221,11 +219,13 @@ function handleModeItemClick(item: ModeMenuItem) {
   if (!status.value || !status.value.power) return;
 
   if (item.isEco) {
+    if (!status.value.capabilities.eco) return;
     dispatchCommand({ eco: !status.value.eco });
     return;
   }
 
   if (item.modeId) {
+    if (!status.value.capabilities.modes.includes(item.modeId)) return;
     dispatchCommand({
       mode: item.modeId,
       ...(status.value.eco ? { eco: false } : {}),
@@ -263,6 +263,32 @@ function handleKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && showLogoutConfirm.value) {
     showLogoutConfirm.value = false;
   }
+}
+
+function filterUnsupportedFields(payload: AcCommandPayload): AcCommandPayload {
+  if (!status.value) return payload;
+  const caps = status.value.capabilities;
+  const filtered: AcCommandPayload = { ...payload };
+
+  if (filtered.mode !== undefined && !caps.modes.includes(filtered.mode)) {
+    delete filtered.mode;
+  }
+  const fan = filtered.fanSpeed ?? filtered.fan_speed;
+  if (fan !== undefined && !caps.fanSpeeds.includes(fan)) {
+    delete filtered.fanSpeed;
+    delete filtered.fan_speed;
+  }
+  if (filtered.swing !== undefined && !caps.swing) {
+    delete filtered.swing;
+  }
+  if (filtered.eco !== undefined && !caps.eco) {
+    delete filtered.eco;
+  }
+  if (filtered.sleep !== undefined && !caps.sleep) {
+    delete filtered.sleep;
+  }
+
+  return filtered;
 }
 
 function payloadToStatusPatch(payload: AcCommandPayload): Partial<AcStatus> {
@@ -378,6 +404,7 @@ async function fetchStatus(silent = false) {
 
     lastConfirmedStatus.value = latest;
     status.value = silent ? mergeWithPendingOverrides(latest) : latest;
+    console.debug('[Dashboard] Capabilities ativas:', latest.capabilities);
     errorBanner.value = null;
   } catch (err) {
     if (!silent) {
@@ -394,10 +421,13 @@ async function fetchStatus(silent = false) {
 function enqueueCommand(payload: AcCommandPayload) {
   if (!status.value) return;
 
+  const safePayload = filterUnsupportedFields(payload);
+  if (Object.keys(safePayload).length === 0) return;
+
   commandSeq += 1;
   if (verifyTimer) clearTimeout(verifyTimer);
 
-  const patch = payloadToStatusPatch(payload);
+  const patch = payloadToStatusPatch(safePayload);
 
   status.value = {
     ...status.value,
@@ -408,7 +438,7 @@ function enqueueCommand(payload: AcCommandPayload) {
 
   queuedPayload = {
     ...(queuedPayload ?? {}),
-    ...payload,
+    ...safePayload,
   };
 
   if (!isSyncing.value) {
@@ -419,10 +449,13 @@ function enqueueCommand(payload: AcCommandPayload) {
 function dispatchCommand(payload: AcCommandPayload) {
   if (!status.value) return;
 
-  const tempVal = payload.targetTemp ?? payload.target_temp;
-  const fanVal = payload.fanSpeed ?? payload.fan_speed;
+  const safePayload = filterUnsupportedFields(payload);
+  if (Object.keys(safePayload).length === 0) return;
+
+  const tempVal = safePayload.targetTemp ?? safePayload.target_temp;
+  const fanVal = safePayload.fanSpeed ?? safePayload.fan_speed;
   const hasDebouncedKey = tempVal !== undefined || fanVal !== undefined;
-  const hasOtherKeys = Object.keys(payload).some(
+  const hasOtherKeys = Object.keys(safePayload).some(
       (key) =>
           key !== 'targetTemp' &&
           key !== 'target_temp' &&
@@ -447,7 +480,7 @@ function dispatchCommand(payload: AcCommandPayload) {
   if (pendingDebouncedPayload !== null) {
     const combinedPayload: AcCommandPayload = {
       ...pendingDebouncedPayload,
-      ...payload,
+      ...safePayload,
       ...(tempVal !== undefined ? { targetTemp: tempVal } : {}),
       ...(fanVal !== undefined ? { fanSpeed: fanVal } : {}),
     };
@@ -456,7 +489,7 @@ function dispatchCommand(payload: AcCommandPayload) {
     return;
   }
 
-  enqueueCommand(payload);
+  enqueueCommand(safePayload);
 }
 
 async function flushCommandQueue() {

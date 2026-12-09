@@ -1,4 +1,6 @@
 from collections.abc import Callable
+from typing import Any
+
 from enums import (
     Brand,
     FanSpeed,
@@ -12,7 +14,7 @@ from enums import (
     TempUnit,
     WorkMode,
 )
-from schemas import AcCommand, AcStatus
+from schemas import AcCapabilities, AcCommand, AcStatus
 
 _HISENSE_TO_DOMAIN_MODE: dict[HisenseWorkMode, WorkMode] = {
     HisenseWorkMode.FAN: WorkMode.FAN,
@@ -42,6 +44,27 @@ _HISENSE_TO_DOMAIN_TEMP_UNIT: dict[HisenseTempType, TempUnit] = {
 _DOMAIN_TO_HISENSE_TEMP_UNIT: dict[TempUnit, HisenseTempType] = {
     domain: vendor for vendor, domain in _HISENSE_TO_DOMAIN_TEMP_UNIT.items()
 }
+
+_BASE_MODES: list[WorkMode] = [
+    WorkMode.COOL,
+    WorkMode.DRY,
+    WorkMode.FAN,
+    WorkMode.AUTO,
+]
+
+_DEFAULT_FANS: list[FanSpeed] = [
+    FanSpeed.AUTO,
+    FanSpeed.LOW,
+    FanSpeed.MEDIUM,
+    FanSpeed.HIGH,
+]
+
+_SWING_KEYS: tuple[str, ...] = (
+    "t_swing_direction",
+    "t_up_down",
+    "t_swing",
+    "f_swing",
+)
 
 
 def _celsius_to_fahrenheit(temp_c: int) -> int:
@@ -135,10 +158,77 @@ class HisenseMapper:
             return None
 
     @classmethod
-    def to_status(cls, device_name: str, raw_status: dict[str, str]) -> AcStatus:
-        temp_unit = cls.parse_temp_unit(raw_status.get(HisenseProperty.TEMP_TYPE))
+    def build_capabilities_from_dump(
+            cls,
+            dump_data: dict[str, Any] | None,
+            live_status: dict[str, Any] | None = None,
+            current_mode: WorkMode | None = None,
+    ) -> AcCapabilities:
+        dump_obj = dump_data or {}
+        dump_status_list = dump_obj.get("statusList") or dump_obj.get("status_list") or {}
+        live_list = live_status or {}
 
-        raw_target_val = raw_status.get(HisenseProperty.TARGET_TEMP)
+        merged_keys: set[str] = set()
+        if isinstance(dump_status_list, dict):
+            merged_keys.update(str(k) for k in dump_status_list.keys())
+        if isinstance(live_list, dict):
+            merged_keys.update(str(k) for k in live_list.keys())
+
+        feature_code = str(
+            dump_obj.get("deviceFeatureCode")
+            or dump_obj.get("device_feature_code")
+            or ""
+        ).strip()
+        feature_name = str(
+            dump_obj.get("deviceFeatureName")
+            or dump_obj.get("device_feature_name")
+            or ""
+        ).strip()
+
+        is_cool_only = ("单冷" in feature_name) or (feature_code == "301")
+
+        modes: list[WorkMode] = list(_BASE_MODES)
+        if not is_cool_only and WorkMode.HEAT not in modes:
+            modes.insert(1, WorkMode.HEAT)
+        if current_mode is not None and current_mode not in modes:
+            modes.append(current_mode)
+
+        has_swing = any(key in merged_keys for key in _SWING_KEYS)
+        has_sleep = HisenseProperty.SLEEP.value in merged_keys
+        has_eco = True if merged_keys else (HisenseProperty.ECO.value in merged_keys)
+
+        return AcCapabilities(
+            modes=modes,
+            fanSpeeds=list(_DEFAULT_FANS),
+            swing=has_swing,
+            eco=has_eco,
+            sleep=has_sleep,
+        )
+
+    @classmethod
+    def to_status(
+            cls,
+            device_name: str,
+            raw_status: dict[str, str],
+            dump_data: dict[str, Any] | None = None,
+    ) -> AcStatus:
+        dump_status_list = (
+                (dump_data or {}).get("statusList")
+                or (dump_data or {}).get("status_list")
+                or {}
+        )
+        effective_raw: dict[str, Any] = {}
+        if isinstance(dump_status_list, dict):
+            effective_raw.update(dump_status_list)
+        if isinstance(raw_status, dict):
+            for k, v in raw_status.items():
+                if v is not None:
+                    effective_raw[k] = v
+
+        temp_unit = cls.parse_temp_unit(effective_raw.get(HisenseProperty.TEMP_TYPE))
+        current_mode = cls._parse_work_mode(effective_raw.get(HisenseProperty.WORK_MODE))
+
+        raw_target_val = effective_raw.get(HisenseProperty.TARGET_TEMP)
         if raw_target_val is None:
             target_temp = 22
         else:
@@ -149,7 +239,7 @@ class HisenseMapper:
                 else raw_target
             )
 
-        raw_ambient = raw_status.get(HisenseProperty.AMBIENT_TEMP)
+        raw_ambient = effective_raw.get(HisenseProperty.AMBIENT_TEMP)
         if raw_ambient is None:
             ambient_temp = None
         else:
@@ -160,24 +250,31 @@ class HisenseMapper:
                 else ambient_int
             )
 
+        capabilities = cls.build_capabilities_from_dump(
+            dump_data=dump_data,
+            live_status=raw_status,
+            current_mode=current_mode,
+        )
+
         return AcStatus(
             brand=Brand.HISENSE,
             deviceName=device_name,
-            power=str(raw_status.get(HisenseProperty.POWER, "0")) == str(int(HisensePower.ON)),
+            power=str(effective_raw.get(HisenseProperty.POWER, "0")) == str(int(HisensePower.ON)),
             targetTemp=target_temp,
             ambientTemp=ambient_temp,
-            mode=cls._parse_work_mode(raw_status.get(HisenseProperty.WORK_MODE)),
-            fanSpeed=cls._parse_fan_speed(raw_status.get(HisenseProperty.FAN_SPEED)),
+            mode=current_mode,
+            fanSpeed=cls._parse_fan_speed(effective_raw.get(HisenseProperty.FAN_SPEED)),
             swing=None,
-            eco=cls._parse_flag(raw_status.get(HisenseProperty.ECO), int(HisenseEco.ENABLED)),
-            sleep=cls._parse_flag(raw_status.get(HisenseProperty.SLEEP), int(HisenseSleep.ENABLED)),
+            eco=cls._parse_flag(effective_raw.get(HisenseProperty.ECO), int(HisenseEco.ENABLED)),
+            sleep=cls._parse_flag(effective_raw.get(HisenseProperty.SLEEP), int(HisenseSleep.ENABLED)),
             tempUnit=temp_unit,
+            capabilities=capabilities,
         )
 
     @staticmethod
     def to_vendor_payload(
-        command: AcCommand,
-        current_unit: TempUnit = TempUnit.CELSIUS,
+            command: AcCommand,
+            current_unit: TempUnit = TempUnit.CELSIUS,
     ) -> dict[str, int]:
         effective_unit = command.tempUnit or current_unit
         payload: dict[str, int] = {}
