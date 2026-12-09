@@ -8,6 +8,28 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class AcCapabilities(BaseModel):
+    modes: list[WorkMode] = Field(
+        default_factory=lambda: [
+            WorkMode.COOL,
+            WorkMode.DRY,
+            WorkMode.FAN,
+            WorkMode.AUTO,
+        ]
+    )
+    fanSpeeds: list[FanSpeed] = Field(
+        default_factory=lambda: [
+            FanSpeed.AUTO,
+            FanSpeed.LOW,
+            FanSpeed.MEDIUM,
+            FanSpeed.HIGH,
+        ]
+    )
+    swing: bool = False
+    eco: bool = True
+    sleep: bool = True
+
+
 class AcStatus(BaseModel):
     brand: Brand
     deviceName: str
@@ -20,6 +42,7 @@ class AcStatus(BaseModel):
     eco: bool | None = None
     sleep: bool | None = None
     tempUnit: TempUnit | None = None
+    capabilities: AcCapabilities = Field(default_factory=AcCapabilities)
 
 
 class AcCommand(BaseModel):

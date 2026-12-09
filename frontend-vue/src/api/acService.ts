@@ -12,7 +12,7 @@ const BASE_URL = (import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000').repla
     '://127.0.0.1'
 );
 
-const DEFAULT_MODES: AcMode[] = ['cool', 'heat', 'dry', 'fan', 'auto'];
+const DEFAULT_MODES: AcMode[] = ['cool', 'dry', 'fan', 'auto'];
 const DEFAULT_FANS: FanSpeed[] = ['auto', 'low', 'medium', 'high'];
 
 function normalizeStatus(raw: Record<string, any>): AcStatus {
@@ -47,7 +47,7 @@ function normalizeStatus(raw: Record<string, any>): AcStatus {
             fanSpeeds: Array.isArray(caps.fan_speeds ?? caps.fanSpeeds ?? raw.supported_fan_speeds)
                 ? (caps.fan_speeds ?? caps.fanSpeeds ?? raw.supported_fan_speeds)
                 : DEFAULT_FANS,
-            swing: caps.swing !== undefined ? Boolean(caps.swing) : true,
+            swing: caps.swing !== undefined ? Boolean(caps.swing) : false,
             eco: caps.eco !== undefined ? Boolean(caps.eco) : true,
             sleep: caps.sleep !== undefined ? Boolean(caps.sleep) : true,
         },

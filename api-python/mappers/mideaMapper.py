@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from msmart.device import AirConditioner as MideaAC
 from enums import Brand, FanSpeed, SwingMode, TempUnit, WorkMode
-from schemas import AcCommand, AcStatus, MideaSession
+from schemas import AcCapabilities, AcCommand, AcStatus, MideaSession
 
 _DOMAIN_TO_MIDEA_MODE: dict[WorkMode, MideaAC.OperationalMode] = {
     WorkMode.AUTO: MideaAC.OperationalMode.AUTO,
@@ -84,22 +84,44 @@ _COMMAND_APPLIERS: dict[str, Callable[[MideaAC, AcCommand], None]] = {
 
 class MideaMapper:
     @staticmethod
-    def to_status(device: MideaAC, session: MideaSession) -> AcStatus:
+    def _build_capabilities(device: MideaAC, current_mode: WorkMode) -> AcCapabilities:
+        modes: list[WorkMode] = [WorkMode.COOL, WorkMode.DRY, WorkMode.FAN, WorkMode.AUTO]
+        supports_heat = bool(getattr(device, "support_heat", False)) or current_mode == WorkMode.HEAT
+        if supports_heat and WorkMode.HEAT not in modes:
+            modes.insert(1, WorkMode.HEAT)
+
+        has_swing = hasattr(device, "swing_vertical") or hasattr(device, "swing_mode")
+        has_eco = hasattr(device, "eco_mode")
+        has_sleep = hasattr(device, "sleep_mode")
+
+        return AcCapabilities(
+            modes=modes,
+            fanSpeeds=[FanSpeed.AUTO, FanSpeed.LOW, FanSpeed.MEDIUM, FanSpeed.HIGH],
+            swing=has_swing,
+            eco=has_eco,
+            sleep=has_sleep,
+        )
+
+    @classmethod
+    def to_status(cls, device: MideaAC, session: MideaSession) -> AcStatus:
         swing_active = bool(getattr(device, "swing_vertical", False))
         indoor_temp = device.indoor_temperature
         is_fahrenheit = bool(getattr(device, "fahrenheit", False))
+        current_mode = _MIDEA_TO_DOMAIN_MODE.get(device.operational_mode, WorkMode.COOL)
+
         return AcStatus(
             brand=Brand.MIDEA,
             deviceName=session.device_name,
             power=bool(device.power_state),
             targetTemp=int(device.target_temperature),
             ambientTemp=int(indoor_temp) if indoor_temp is not None else None,
-            mode=_MIDEA_TO_DOMAIN_MODE.get(device.operational_mode, WorkMode.COOL),
+            mode=current_mode,
             fanSpeed=_MIDEA_TO_DOMAIN_FAN.get(device.fan_speed, FanSpeed.AUTO),
             swing=SwingMode.VERTICAL if swing_active else SwingMode.OFF,
             eco=bool(getattr(device, "eco_mode", False)),
             sleep=bool(getattr(device, "sleep_mode", False)),
             tempUnit=TempUnit.FAHRENHEIT if is_fahrenheit else TempUnit.CELSIUS,
+            capabilities=cls._build_capabilities(device, current_mode),
         )
 
     @staticmethod
