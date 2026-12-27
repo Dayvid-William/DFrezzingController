@@ -7,10 +7,37 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
+# Node / Vue / Vite
 node_modules
+**/node_modules
 dist
+**/dist
 dist-ssr
 *.local
+.vite/
+
+# Python / FastAPI
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+**/venv/
+.pytest_cache/
+.ruff_cache/
+.env
+.env.*
+!.env.example
+
+# Dumps locais de hardware (evita vazar dados de conta/aparelho)
+api-python/dump/*.json
+!api-python/dump/.gitkeep
+
+# Rust / Tauri v2
+src-tauri/target/
+src-tauri/gen/
+**/*.rs.bk
 
 # Editor directories and files
 .vscode/*
