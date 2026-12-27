@@ -3,7 +3,7 @@ name = "dfrezzing-controller"
 version = "0.1.0"
 description = "DFrezzingController Desktop App"
 authors = ["Dayvid William"]
-edition = "2026"
+edition = "2024"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
