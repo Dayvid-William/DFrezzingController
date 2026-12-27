@@ -1,35 +1,44 @@
-# Multi-Brand AC Bridge API (`api-python`)
+# Backend API — DFrezzingController (`api-python`)
 
-Local bridge and sidecar API built with **Python + FastAPI** for unified control of **Hisense** and **Midea** air conditioners.
+API local construída com **Python + FastAPI + Uvicorn** responsável por autenticar, descobrir e controlar aparelhos de ar-condicionado **Hisense** e **Midea**, expondo um contrato REST unificado na porta `8000` (`http://127.0.0.1:8000`).
 
-This service acts as the backend layer of the application (packaged into the Tauri v2 desktop shell or runnable standalone). It normalizes proprietary vendor protocols (Hisense ConnectLife cloud and Midea M-Smart V3 local LAN protocol) into a single, standardized REST contract consumed by the frontend.
-
----
-
-## Prerequisites by Manufacturer
-
-### General
-* **Python 3.11+** installed and available in your system `PATH`.
-
-### Hisense Air Conditioners
-* **ConnectLife Account** with a configured email and password.
-  * *Note:* Accounts created exclusively via Google/Apple social login must set a password using the *"Forgot my password"* option in the ConnectLife mobile app before using the API.
-* Air conditioner paired in the ConnectLife mobile app and connected to the Wi-Fi network.
-
-### Midea Air Conditioners
-* **MSmartHome** or **NetHome Plus** account with configured email and password.
-* Air conditioner paired in the official mobile app and connected to the **same local network subnet** as this computer.
-* **Network / Router Requirements:**
-  * **Same Subnet:** The PC and the Midea AC must be on the same Wi-Fi / LAN network (e.g., both on `192.168.1.x`).
-  * **AP / Client Isolation:** Must be **disabled** in your Wi-Fi router settings (otherwise devices cannot communicate with each other).
-  * **UDP Broadcast:** Allowed on ports `6445` and `20086` for automatic device discovery.
-  * **TCP Local Port:** Port `6444` open on the local network for command dispatch and telemetry.
+Este serviço pode ser executado de forma independente em desenvolvimento ou gerenciado automaticamente pelo executável desktop **Tauri v2** (`src-tauri/src/main.rs`).
 
 ---
 
-## 1. Setup and Installation
+## Funcionalidades Implementadas
 
-Navigate to the `api-python` directory, create a virtual environment, and install dependencies:
+* **Padrão Adapter Multi-Marca (`BaseAcAdapter`):**
+  * **`HisenseAdapter` (`connectlife`):** Autenticação em nuvem ConnectLife, leitura de propriedades do aparelho, mapeamento de capacidades a partir de arquivos em `dump/` + `status_list` em tempo real, validação de comandos contra capacidades suportadas e renovação automática de sessão em caso de expiração de token (`_run_with_reconnect`).
+  * **`MideaAdapter` (`msmart-ng`):** Descoberta local via UDP (`Discover.discover`), login nas nuvens `SmartHomeCloud` ou `NetHomePlusCloud` para obtenção de `token` e `key`, comunicação direta pela rede local (TCP porta `6444`) e recuperação automática caso o IP do aparelho mude via DHCP (`_run_with_dhcp_recovery`).
+* **Leitura de Capacidades do Aparelho (`AcCapabilities`):** Informa dinamicamente ao frontend quais modos (`modes`), velocidades (`fanSpeeds`) e funções (`swing`, `eco`, `sleep`) o modelo conectado suporta.
+* **Persistência Segura no Cofre do Windows (`session_store.py`):** Utiliza a biblioteca `keyring` (`SERVICE_NAME="DFrezzingController"`) para salvar e restaurar sessões tipadas (`HisenseSession` e `MideaSession`) diretamente no **Windows Credential Manager**, validando o limite de 2560 bytes (`UTF-16LE`).
+* **Proteção contra Oscilação de Estado (Grace Window):** Mantém overrides temporários (`_pending_fields`) após comandos — `25s` para nuvem Hisense e `8s` para LAN Midea — evitando que leituras imediatas retornem valores antigos antes da propagação no aparelho. O parâmetro `?force=true` em `GET /ac/status` limpa esses overrides para leitura imediata.
+* **Suporte a Celsius e Fahrenheit:** Conversão e envio de temperatura alvo (`targetTemp`, validada entre `16` e `30` °C) e unidade (`tempUnit`: `"C"` ou `"F"`).
+* **Observabilidade e Tratamento Global de Erros:**
+  * Headers `Server-Timing` e `X-Process-Time-Ms` em todas as requisições (`config/timing.py`).
+  * Filtro `QuietStatusPollFilter` para evitar poluição de logs com `GET /ac/status` bem-sucedidos.
+  * Middleware global que classifica falhas de autenticação (`401`), indisponibilidade de rede/aparelho (`502`) e erros internos (`500`) mantendo cabeçalhos CORS.
+
+---
+
+## Pré-requisitos por Fabricante
+
+### Geral
+* **Python 3.11+** instalado e disponível no `PATH`.
+
+### Hisense (ConnectLife)
+* Conta **ConnectLife** com e-mail e senha configurados (contas criadas apenas via login social Google/Apple precisam definir uma senha pelo app móvel).
+* Aparelho já pareado no aplicativo ConnectLife e conectado ao Wi-Fi.
+
+### Midea (MSmartHome / NetHome Plus)
+* Conta **MSmartHome** ou **NetHome Plus** com e-mail e senha configurados.
+* Computador e ar-condicionado conectados na **mesma sub-rede Wi-Fi/LAN**, com **isolamento de clientes (AP Isolation) desativado** no roteador.
+* Portas liberadas na rede local: **UDP `6445` e `20086`** (descoberta) e **TCP `6444`** (controle e leitura).
+
+---
+
+## Instalação e Configuração
 
 ```powershell
 cd api-python
@@ -38,238 +47,192 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-*(If PowerShell restricts execution of the activation script, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` in the current terminal session).*
+*(Caso o PowerShell bloqueie a ativação da venv, execute `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` na sessão atual.)*
 
----
-
-## 2. Manufacturer Inspection and Diagnostic Tools
-
-Before running the API, you can use the built-in diagnostic tools to verify connectivity with your appliances.
-
-### Hisense: Cloud Property Dump (`connectlife`)
-Extract raw property dictionaries and identify your model code (e.g., `008-301`):
-
-```powershell
-mkdir dump
-cd dump
-python -m connectlife.dump --username "your_email@domain.com" --password 'your_password'
-cd ..
-```
-
-This generates a JSON file (e.g., `008-301.json`) containing the full property map (`statusList`).
-
-> **Security Note:** Files in `dump/` contain private device identifiers and are ignored by Git. Never commit or share them.
-
-### Midea: Local LAN Discovery and Capabilities (`msmart-ng`)
-You can discover and inspect Midea appliances on your local network using the bundled `msmart-ng` CLI:
-
-**1. Discover devices on the local network (UDP broadcast):**
-```powershell
-python -m msmart.cli discover
-```
-
-**2. Discover and automatically authenticate using cloud credentials:**
-```powershell
-python -m msmart.cli discover --account "your_email@domain.com" --password "your_password"
-```
-
-**3. Query device capabilities (louver angles, modes, sensors) by local IP:**
-```powershell
-python -m msmart.cli query <DEVICE_IP> --auto --account "your_email@domain.com" --password "your_password" --capabilities
-```
-
----
-
-## 3. Configuration & Session Persistence
-
-### Environment Variables (`.env`)
-Copy the template to create a local `.env`:
+### Variáveis de Ambiente (`.env` opcional)
+Copie o arquivo de exemplo para configurar variáveis opcionais:
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-```env
-CL_USER=""
-CL_PASS=""
-APP_TITLE="DFrezzingController API"
-CORS_ORIGINS=["http://localhost:5173","http://127.0.0.1:5173","tauri://localhost"]
-```
-
-### Zero-Config Session Storage
-When authenticating via `POST /auth/login`, the application saves credentials and cryptographic keys to:
-* **Windows:** `%APPDATA%\ac-controller\session.json`
-* **Linux/macOS:** `~/.ac-controller/session.json`
-
-On subsequent launches, the API automatically restores connection without prompting for credentials.
+Campos suportados por `config/config.py`:
+* `CL_USER` / `CL_PASS`: credenciais Hisense para login automático na inicialização caso não haja sessão salva no `keyring`.
+* `APP_TITLE`: título da aplicação FastAPI (padrão `"DFrezzingController API"`).
+* `CORS_ORIGINS`: origens permitidas (padrão inclui `http://localhost:5173`, `http://127.0.0.1:5173` e `tauri://localhost`).
 
 ---
 
-## 4. Running the API
+## Ferramentas de Diagnóstico dos Fabricantes
 
-Start the Uvicorn development server:
+### Hisense — Dump de Propriedades (`connectlife`)
+Para inspecionar o mapa de propriedades do modelo (ex.: `008-301.json` usado para resolução de capacidades):
+
+```powershell
+mkdir dump
+cd dump
+python -m connectlife.dump --username "seu_email@dominio.com" --password "sua_senha"
+cd ..
+```
+
+> **Atenção:** Os arquivos em `dump/` podem conter identificadores privados do aparelho e são ignorados pelo Git.
+
+### Midea — Descoberta e Consulta Local (`msmart-ng`)
+```powershell
+# Descobrir aparelhos na rede local (UDP)
+python -m msmart.cli discover
+
+# Descobrir e autenticar via nuvem
+python -m msmart.cli discover --account "seu_email@dominio.com" --password "sua_senha"
+
+# Consultar capacidades de um aparelho pelo IP local
+python -m msmart.cli query <IP_DO_APARELHO> --auto --account "seu_email@dominio.com" --password "sua_senha" --capabilities
+```
+
+---
+
+## Executando o Servidor
 
 ```powershell
 uvicorn main:app --reload
 ```
 
-* **Base URL:** `http://127.0.0.1:8000`
-* **Interactive Documentation (Swagger UI):** `http://127.0.0.1:8000/docs`
-* **Alternative OpenAPI Docs (ReDoc):** `http://127.0.0.1:8000/redoc`
+* **URL Base:** `http://127.0.0.1:8000`
+* **Swagger UI:** `http://127.0.0.1:8000/docs`
+* **ReDoc:** `http://127.0.0.1:8000/redoc`
 
 ---
 
-## 5. Normalized REST Endpoints
-
-All endpoints use normalized domain models, decoupling the frontend from brand-specific protocols.
+## Endpoints Disponíveis
 
 ### `GET /health`
-Verifies API status and whether an active session is already loaded.
+Verifica se a API está operacional e se existe sessão ativa carregada em memória.
 
-**Response (`200 OK`):**
 ```json
 {
   "status": "ok",
   "mode": "local",
-  "hasSession": true
+  "hasSession": true,
+  "brand": "midea"
 }
 ```
-
----
 
 ### `POST /auth/login`
-Authenticates with the chosen brand, pairs the appliance, and saves the session.
+Autentica no fabricante informado (`"hisense"` ou `"midea"`), inicializa o adapter e salva a sessão no Windows Credential Manager.
 
-#### Example: Hisense
-```json
-{
-  "brand": "hisense",
-  "email": "user@domain.com",
-  "password": "hisense_password"
-}
-```
-
-#### Example: Midea
 ```json
 {
   "brand": "midea",
-  "email": "user@domain.com",
-  "password": "midea_password"
+  "email": "usuario@dominio.com",
+  "password": "sua_senha"
 }
 ```
 
-**Response (`200 OK`):**
+**Resposta (`200 OK`):**
 ```json
 {
   "ok": true,
   "brand": "midea",
-  "deviceName": "Living Room AC"
+  "deviceName": "Ar-Condicionado Sala",
+  "online": true
 }
 ```
 
----
-
 ### `POST /auth/logout`
-Clears the active session and deletes the local `session.json` file.
+Remove a sessão do cofre de credenciais do Windows e limpa o adapter em memória.
 
-**Response (`200 OK`):**
 ```json
 {
   "ok": true
 }
 ```
 
----
+### `GET /ac/status?force=false`
+Retorna o estado atual normalizado (`AcStatus`) e as capacidades (`AcCapabilities`) do aparelho conectado. Use `force=true` para ignorar a janela de propagação pendente.
 
-### `GET /ac/status`
-Queries current device state and returns normalized properties.
-
-**Response (`200 OK`):**
 ```json
 {
   "brand": "midea",
-  "deviceName": "Living Room AC",
+  "deviceName": "Ar-Condicionado Sala",
   "power": true,
   "targetTemp": 22,
   "ambientTemp": 24,
   "mode": "cool",
   "fanSpeed": "auto",
-  "swing": "off"
+  "swing": "off",
+  "eco": false,
+  "sleep": false,
+  "tempUnit": "C",
+  "capabilities": {
+    "modes": ["cool", "dry", "fan", "auto"],
+    "fanSpeeds": ["auto", "low", "medium", "high"],
+    "swing": true,
+    "eco": true,
+    "sleep": true
+  }
 }
 ```
-
----
 
 ### `POST /ac/command`
-Applies partial state updates to the active air conditioner. Send only the fields you want to change.
+Aplica alterações parciais (`AcCommand`) ao aparelho ativo e retorna o `AcStatus` atualizado. Aceita aliases em camelCase ou snake_case para `targetTemp`, `fanSpeed` e `tempUnit`.
 
-**Example 1 — Set temperature to 20 °C:**
-```json
-{
-  "targetTemp": 20
-}
-```
-
-**Example 2 — Turn on, set to Cool mode, 22 °C, medium fan:**
 ```json
 {
   "power": true,
   "mode": "cool",
-  "targetTemp": 22,
-  "fanSpeed": "medium"
+  "targetTemp": 21,
+  "fanSpeed": "medium",
+  "swing": "vertical",
+  "eco": false,
+  "sleep": false,
+  "tempUnit": "C"
 }
 ```
-
-**Example 3 — Turn off:**
-```json
-{
-  "power": false
-}
-```
-
-**Response (`200 OK`):**
-Returns the updated `AcStatus` object.
 
 ---
 
-## 6. Supported Domain Values
+## Valores de Domínio Suportados
 
-| Parameter | Type / Values | Notes |
+| Campo | Valores / Limites | Observações |
 | :--- | :--- | :--- |
-| `brand` | `"hisense"`, `"midea"` | Supported manufacturer integrations |
-| `power` | `true`, `false` | Power state |
-| `targetTemp` | `16` to `30` (°C) | Target temperature |
-| `ambientTemp` | Integer (°C) or `null` | Current room temperature reported by sensors |
-| `mode` | `"auto"`, `"cool"`, `"dry"`, `"heat"`, `"fan"` | Normalized operation modes |
-| `fanSpeed` | `"auto"`, `"low"`, `"medium"`, `"high"` | Normalized fan speeds |
-| `swing` | `"off"`, `"vertical"` | Louver movement state |
+| `brand` | `"hisense"`, `"midea"` | Fabricantes suportados |
+| `power` | `true`, `false` | Estado de energia |
+| `targetTemp` | `16` a `30` (°C) | Temperatura alvo |
+| `ambientTemp` | `int` (°C) ou `null` | Sensor de temperatura ambiente |
+| `mode` | `"auto"`, `"cool"`, `"dry"`, `"heat"`, `"fan"` | Modos de operação normalizados |
+| `fanSpeed` | `"auto"`, `"low"`, `"medium"`, `"high"` | Velocidades de ventilação |
+| `swing` | `"off"`, `"vertical"` | Movimento vertical das aletas |
+| `eco` / `sleep` | `true`, `false` ou `null` | Modos nativos de economia e dormir |
+| `tempUnit` | `"C"`, `"F"` ou `null` | Unidade de temperatura |
 
 ---
 
-## 7. Architecture & Code Structure
+## Estrutura do Diretório
 
 ```text
 api-python/
 ├── adapters/
-│   ├── baseAdapter.py      # Abstract BaseAcAdapter[T] generic contract
-│   ├── hisenseAdapter.py   # ConnectLife cloud driver
-│   └── mideaAdapter.py     # M-Smart V3 local LAN driver with DHCP recovery
+│   ├── baseAdapter.py      # Contrato abstrato BaseAcAdapter
+│   ├── hisenseAdapter.py   # Driver ConnectLife (nuvem + capacidades via dump)
+│   └── mideaAdapter.py     # Driver M-Smart V3 (LAN + recuperação DHCP)
 ├── config/
-│   ├── config.py           # Settings and CORS configuration via pydantic-settings
-│   └── session.py          # SessionManager handling %APPDATA%/ac-controller/session.json
+│   ├── config.py           # Configurações via pydantic-settings
+│   ├── logging.py          # Formatação e filtro de polling
+│   ├── session.py          # SessionManager legado baseado em arquivo
+│   └── timing.py           # Medição de etapas (Server-Timing)
 ├── enums/
-│   ├── domainEnums.py      # Normalized domain enums (Brand, WorkMode, FanSpeed, SwingMode)
-│   ├── hisenseEnums.py     # Vendor property codes and maps for Hisense
-│   └── mideaEnums.py       # Constants for Midea LAN protocol (port 6444, device type 0xAC)
+│   ├── domainEnums.py      # Brand, WorkMode, FanSpeed, SwingMode, TempUnit
+│   ├── hisenseEnums.py     # Códigos de propriedades Hisense
+│   └── mideaEnums.py       # Constantes de rede Midea (porta 6444, tipo 0xAC)
 ├── mappers/
-│   ├── hisenseMapper.py    # Bidirectional translation (Domain <-> ConnectLife payload)
-│   └── mideaMapper.py      # Bidirectional translation (Domain <-> MSmart device properties)
+│   ├── hisenseMapper.py    # Conversão Domínio <-> ConnectLife e leitura de capabilities
+│   └── mideaMapper.py      # Conversão Domínio <-> MSmart e leitura de capabilities
 ├── schemas/
-│   ├── ac.py               # Normalized Pydantic models (AcStatus, AcCommand, LoginRequest)
-│   └── session.py          # Discriminated session models (HisenseSession, MideaSession)
-├── dump/                   # Property dumps for device research (Git-ignored)
-├── main.py                 # FastAPI application, lifecycle, and endpoint definitions
-├── pyproject.toml          # PEP 621 package metadata and dependency specification
-├── requirements.txt        # Pinned requirements list
-└── README.md               # API documentation
+│   ├── ac.py               # LoginRequest, AcCapabilities, AcStatus, AcCommand
+│   └── session.py          # BaseSession, HisenseSession, MideaSession
+├── dump/                   # Dumps JSON de propriedades Hisense (ignorado no Git)
+├── main.py                 # Aplicação FastAPI, middlewares e rotas
+├── session_store.py        # KeyringSessionManager (Windows Credential Manager)
+├── pyproject.toml          # Metadados do pacote Python
+└── requirements.txt        # Dependências pinadas
 ```
