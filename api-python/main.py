@@ -1,8 +1,12 @@
 import logging
+import multiprocessing
+import os
+import sys
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import TypeVar
 
+import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -228,3 +232,28 @@ async def get_ac_status(force: bool = False):
 async def send_ac_command(payload: AcCommand):
     logger.info("Comando recebido: %s", payload.model_dump(exclude_none=True))
     return await _run_with_reconnect(lambda adapter: adapter.send_command(payload))
+
+
+def _default_port() -> int:
+    raw = os.getenv("DFREZZING_API_PORT", "8000")
+    try:
+        return int(raw)
+    except ValueError:
+        return 8000
+
+
+if __name__ == "__main__":
+    multiprocessing.freeze_support()
+    host = os.getenv("DFREZZING_API_HOST", "127.0.0.1")
+    port = _default_port()
+
+    # Em binário congelado (PyInstaller), passar `app` diretamente evita falha de resolve de string
+    target: object = app if getattr(sys, "frozen", False) else "main:app"
+
+    uvicorn.run(
+        target,  # type: ignore[arg-type]
+        host=host,
+        port=port,
+        reload=False,
+        log_level="info",
+    )
